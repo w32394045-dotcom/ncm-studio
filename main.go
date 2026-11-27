@@ -362,6 +362,22 @@ func openStore(dir string, defaults store.Config, explicit bool) (*store.Store, 
 	for i, candidate := range candidates {
 		st, err := store.Open(candidate, defaults)
 		if err == nil {
+			// Opening only proves the directory could be created. A directory
+			// that exists but refuses new files — a managed profile, a folder
+			// left owned by another account, a read-only mount — is the same
+			// failure one step later: every setting the user changes quietly
+			// fails to save. Probing here is what makes the fallback reach the
+			// case that actually happens, rather than only the missing folder.
+			err = writableDir(candidate)
+			if err != nil && explicit {
+				// The user named this directory, so it is honored even when it
+				// cannot be written: refusing to start would be the flash this
+				// whole path exists to avoid.
+				log.Printf("settings: %s is not writable (%v); changes will not be saved", candidate, err)
+				err = nil
+			}
+		}
+		if err == nil {
 			if i > 0 {
 				log.Printf("settings: %s cannot be used (%v); falling back to %s", dir, firstErr, candidate)
 			}
@@ -372,6 +388,21 @@ func openStore(dir string, defaults store.Config, explicit bool) (*store.Store, 
 		}
 	}
 	return nil, dir, fmt.Errorf("open settings in %s: %w", dir, firstErr)
+}
+
+// writableDir reports whether a new file can be created in dir, and removes it
+// again. It is the cheap half of "can this directory hold the settings": the
+// store's writes are create-write-rename, so a directory that will not take a
+// new file will not take a setting either.
+func writableDir(dir string) error {
+	f, err := os.CreateTemp(dir, ".ncm-studio-write-test*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	f.Close()
+	os.Remove(name)
+	return nil
 }
 
 // pickListener binds host:port, walking up to nine ports further when the one

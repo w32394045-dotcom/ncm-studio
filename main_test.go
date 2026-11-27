@@ -2,7 +2,11 @@ package main
 
 import (
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"ncm-studio/internal/store"
 )
 
 // TestPickListenerSkipsBusyPort proves the behaviour that keeps a second copy
@@ -79,5 +83,48 @@ func TestBrowserWanted(t *testing.T) {
 				t.Fatalf("browserWanted(%v, %v) = %v, want %v", tc.noBrowser, tc.interactive, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestWritableDir checks the probe that decides whether a settings directory is
+// really usable: existing and writable must pass, missing must not.
+func TestWritableDir(t *testing.T) {
+	root := t.TempDir()
+	if err := writableDir(root); err != nil {
+		t.Fatalf("writableDir(%s) = %v, want it writable", root, err)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Fatalf("writableDir left %d entries behind, want the probe cleaned up", len(entries))
+	}
+	missing := filepath.Join(root, "gone")
+	if err := writableDir(missing); err == nil {
+		t.Fatalf("writableDir(%s) = nil, want an error for a directory that does not exist", missing)
+	}
+}
+
+// TestOpenStoreFallsBackWhenTheRequestedDirectoryIsUnusable is the fallback a
+// double-clicked program depends on: the settings directory it derives from the
+// home directory may be impossible to use, and starting anyway beats a window
+// that closes. A file where the directory should be makes store.Open fail the
+// way an unwritable location does, without needing an ACL the test cannot set.
+func TestOpenStoreFallsBackWhenTheRequestedDirectoryIsUnusable(t *testing.T) {
+	root := t.TempDir()
+	blocked := filepath.Join(root, "blocked")
+	if err := os.WriteFile(blocked, []byte("not a directory"), 0o644); err != nil {
+		t.Fatalf("make the unusable path: %v", err)
+	}
+
+	st, dir, err := openStore(blocked, store.DefaultConfig(root), false)
+	if err != nil {
+		t.Fatalf("openStore: %v", err)
+	}
+	if st == nil {
+		t.Fatal("openStore returned no store")
+	}
+	if dir == blocked {
+		t.Fatalf("openStore stayed on the unusable directory %s", blocked)
+	}
+	if err := writableDir(dir); err != nil {
+		t.Fatalf("fell back to %s, which is not writable: %v", dir, err)
 	}
 }
