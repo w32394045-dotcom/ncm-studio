@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -8,7 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"ncm-studio/internal/backfill"
 	"ncm-studio/internal/cover"
+	"ncm-studio/internal/job"
 	"ncm-studio/internal/tag"
 )
 
@@ -336,12 +339,123 @@ func (s *Server) handleCoverRemove(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, manifest)
 }
 
+// coverSearchResult is the answer to "which song is this file?".
+//
+// The ranked candidates and the decision the batch would have made from them
+// are one shape, used by both endpoints: /api/cover/search returns it as it is,
+// and /api/cover/fetch returns it with state "review" when the search would not
+// decide. One shape means the page has one list to draw and one place to pick a
+// song from.
+type coverSearchResult struct {
+	Path string `json:"path"`
+	// State is only set by the fetch endpoint, where it is coverFillReview.
+	// The search endpoint answers about the search itself, not about a fetch.
+	State      string      `json:"state,omitempty"`
+	Found      bool        `json:"found"`
+	Auto       bool        `json:"auto"`
+	Reason     string      `json:"reason,omitempty"`
+	MusicID    int64       `json:"musicId,omitempty"`
+	Candidates []job.Match `json:"candidates"`
+}
+
+// newCoverSearchResult adapts the matcher's answer to the wire shape above.
+//
+// The candidate list is made non-nil even when empty: the page maps over it, and
+// null is not "nothing matched" to a map.
+func newCoverSearchResult(path string, sug backfill.Suggestion) coverSearchResult {
+	cands := sug.Candidates
+	if cands == nil {
+		cands = []job.Match{}
+	}
+	return coverSearchResult{
+		Path:       path,
+		Found:      sug.Found,
+		Auto:       sug.Auto,
+		Reason:     sug.Reason,
+		MusicID:    sug.Best,
+		Candidates: cands,
+	}
+}
+
+// matchTrack asks the catalogue which song a file is.
+//
+// query is what a person typed, and only then does it stand in for the tags: a
+// file whose name or tags are wrong is exactly the case the search box exists
+// for. The server being unable to search is reported as an error rather than an
+// empty result, because "the catalogue was not asked" and "it found nothing" are
+// different answers to the reader.
+func (s *Server) matchTrack(ctx context.Context, info *tag.AudioInfo, name, query string) (backfill.Suggestion, error) {
+	if q := strings.TrimSpace(query); q != "" {
+		// A copy rather than a mutation: the caller's info is still the file's
+		// own description, and only the search string is being replaced.
+		info = &tag.AudioInfo{Path: info.Path, Title: q, Duration: info.Duration}
+		name = q
+	}
+	if s.searcher == nil {
+		return backfill.Suggestion{}, errors.New("searching is not available")
+	}
+	client := s.lyricClient()
+	if client == nil {
+		return backfill.Suggestion{}, errors.New("no lyrics client")
+	}
+	return s.searcher.Match(ctx, client, info, name)
+}
+
+// handleCoverSearch finds the songs a file could be.
+//
+// This is the manual half of what the cover batch decides on its own: the same
+// tags, the same search, the same ranking — but the answer is handed to the page
+// instead of written into a file. Nothing here writes: the cover a person picks
+// goes through /api/cover/fetch with the id that came back.
+func (s *Server) handleCoverSearch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path  string `json:"path"`
+		Query string `json:"query"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	if strings.TrimSpace(req.Path) == "" {
+		writeError(w, http.StatusBadRequest, "path is required")
+		return
+	}
+	if err := requireFile(req.Path); err != nil {
+		writeError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+
+	info, err := tag.Inspect(req.Path)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	sug, err := s.matchTrack(r.Context(), info, filepath.Base(req.Path), req.Query)
+	if err != nil {
+		// Reported as a bad gateway rather than a fault of this program: the
+		// catalogue is the thing that could not answer.
+		writeError(w, http.StatusBadGateway, "%v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, newCoverSearchResult(req.Path, sug))
+}
+
 // handleCoverFetch pulls the official artwork down and adds it to the library.
 //
 // It is stored rather than applied: the point is to offer it alongside the
 // others so the choice stays with the user.
+//
+// Three ways in. An explicit musicId is a song the person picked from the
+// candidates. An id the file already carries, or one recorded for it, needs no
+// search at all. And a file that names nothing is searched for by its tags and
+// its name — the case this route used to answer with "no song id is known",
+// which was true and useless.
 func (s *Server) handleCoverFetch(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Path string }
+	var req struct {
+		Path    string `json:"path"`
+		MusicID int64  `json:"musicId"`
+		Query   string `json:"query"`
+	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "%v", err)
 		return
@@ -361,11 +475,36 @@ func (s *Server) handleCoverFetch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
-	musicID := s.resolveMusicID(lib, req.Path)
-	if musicID == 0 {
-		writeError(w, http.StatusBadRequest,
-			"no NetEase song id is known for this track, so there is nothing to look up")
-		return
+
+	musicID := req.MusicID
+	if musicID <= 0 {
+		musicID = s.resolveMusicID(lib, req.Path)
+	}
+	if musicID <= 0 {
+		info, err := tag.Inspect(req.Path)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "%v", err)
+			return
+		}
+		sug, err := s.matchTrack(r.Context(), info, filepath.Base(req.Path), req.Query)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "%v", err)
+			return
+		}
+		if !sug.Found || !sug.Auto || sug.Best <= 0 {
+			// Not certain enough to fetch unasked. The candidates are the answer
+			// and the reason is why it stopped: a wrong cover written into the
+			// library is worse than a question, which is the same line the
+			// cover batch draws. Nothing is written on this path.
+			res := newCoverSearchResult(req.Path, sug)
+			res.State = coverFillReview
+			if strings.TrimSpace(res.Reason) == "" {
+				res.Reason = "no search result looked like this file"
+			}
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		musicID = sug.Best
 	}
 
 	data, mime, err := cover.FetchOfficial(r.Context(), nil, musicID)
@@ -380,6 +519,12 @@ func (s *Server) handleCoverFetch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "store the image: %v", err)
 		return
 	}
+	// The id is recorded in the library even though it is not written into the
+	// file: a second full rewrite for the tag alone is not worth it, and the
+	// library already answers "which song is this track" for the editor, this
+	// fetch and the cover batch. It is also what stops the next open from
+	// searching again.
+	lib.SetMusicID(musicID)
 
 	manifest, err := s.inspectCover(req.Path)
 	if err != nil {

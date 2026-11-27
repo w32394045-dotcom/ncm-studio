@@ -179,6 +179,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/cover/apply", s.handleCoverApply)
 	mux.HandleFunc("POST /api/cover/remove", s.handleCoverRemove)
 	mux.HandleFunc("POST /api/cover/fetch", s.handleCoverFetch)
+	// The search a file with no song id needs before there is anything to
+	// fetch: the same matcher the lyrics page uses, answered with its ranking.
+	mux.HandleFunc("POST /api/cover/search", s.handleCoverSearch)
 	mux.HandleFunc("POST /api/cover/forget", s.handleCoverForget)
 	// The cover page's backfill: one file, one request, driven by the page so
 	// that stopping between two files needs no cancel of its own.

@@ -15,13 +15,21 @@ import (
 // is often larger than the copy embedded in the .ncm container — which is the
 // point of fetching it rather than just reusing what the file already has.
 const (
-	songDetailURL = "https://music.163.com/api/song/detail"
-	artworkSize   = "?param=1024y1024"
-	coverTimeout  = 30 * time.Second
+	artworkSize  = "?param=1024y1024"
+	coverTimeout = 30 * time.Second
 	// Album art is a few hundred kilobytes; this is a sanity bound so a
 	// misdirected response cannot be written into the library.
 	maxArtworkBytes = 32 << 20
 )
+
+// SongDetailURL is the public song-detail endpoint the artwork URL is read
+// from.
+//
+// It is a variable rather than a constant only so a test can point it at a
+// local server: FetchOfficial takes no endpoint of its own, and the cover path
+// above it is otherwise reachable only over the network. The default is the
+// real one, and nothing in the program assigns it.
+var SongDetailURL = "https://music.163.com/api/song/detail"
 
 const defaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
 	"(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
@@ -61,7 +69,7 @@ func FetchOfficial(ctx context.Context, client *http.Client, musicID int64) ([]b
 }
 
 func officialArtworkURL(ctx context.Context, client *http.Client, musicID int64) (string, error) {
-	endpoint := fmt.Sprintf("%s?ids=[%d]", songDetailURL, musicID)
+	endpoint := fmt.Sprintf("%s?ids=[%d]", SongDetailURL, musicID)
 	body, _, err := download(ctx, client, endpoint)
 	if err != nil {
 		return "", fmt.Errorf("cover: look up song %d: %w", musicID, err)

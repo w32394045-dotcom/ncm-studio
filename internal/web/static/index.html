@@ -2039,10 +2039,11 @@ dialog.dlg-wide[open]{
       </div>
       <ul class="tiles" id="coverNetease"></ul>
       <p class="secnote" id="coverNeteaseNote" hidden></p>
+      <div class="cands" id="coverCands" hidden></div>
       <div>
         <button class="btn btn-sm" id="coverFetch" type="button">
           <svg class="icon icon-sm" aria-hidden="true"><use href="#i-cloud-down"/></svg>
-          <span data-i18n="cover.fetch"></span>
+          <span id="coverFetchLabel" data-i18n="cover.fetch"></span>
         </button>
       </div>
     </div>
@@ -6057,6 +6058,11 @@ function coverThumbURL(path) {
 const cover = {
   path: "",
   data: null,
+  // The ranked list a name search returned, and the reason it would not decide
+  // on its own. Both are cleared as soon as a cover is actually fetched: the
+  // list is about a question that has been answered by then.
+  candidates: null,
+  reason: "",
   // Bumped on every reload so the "current" image — which carries no ETag,
   // since it is whatever the file holds right now — is not served from cache.
   version: 0,
@@ -6065,6 +6071,8 @@ const cover = {
   async open(path) {
     this.path = path;
     this.data = null;
+    this.candidates = null;
+    this.reason = "";
     this.busy = false;
     $("coverTrack").textContent = baseName(path);
     $("coverPath").textContent = path;
@@ -6118,14 +6126,71 @@ const cover = {
 
     const note = $("coverNeteaseNote");
     if (!of("netease").length) {
-      note.textContent = m.musicId ? t("cover.noNetease") : t("cover.noMusicId");
+      // Without an id the note is not "this cannot be done": the button below
+      // still finds the song by its tags and its file's name.
+      note.textContent = m.musicId ? t("cover.noNetease") : t("cover.searchHint");
       note.hidden = false;
     } else {
       note.hidden = true;
     }
-    $("coverFetch").hidden = !m.musicId;
+    // The button is always there. With an id it fetches that song; without one
+    // it asks the catalogue which song this file is, which is the only way a
+    // file that names nothing gets a cover at all.
+    $("coverFetch").hidden = false;
+    $("coverFetchLabel").textContent = t(m.musicId ? "cover.fetch" : "cover.search");
 
+    this.renderCandidates();
     this.syncButtons();
+  },
+
+  // renderCandidates draws the list a name search returned. It reuses the same
+  // .cands/.cand list the lyrics page draws a review row with: a choice that
+  // the matcher would not make blind is the same thing on both pages, and it
+  // should not look like a second kind of control.
+  renderCandidates() {
+    const box = $("coverCands");
+    const cands = this.candidates || [];
+    box.innerHTML = "";
+    box.hidden = cands.length === 0;
+    if (!cands.length) return;
+
+    const head = document.createElement("div");
+    head.className = "cands-head";
+    const why = document.createElement("span");
+    // Unrecognised reasons are shown as they arrived; they are still better
+    // than nothing, and reasonText is the one place that knows the table.
+    why.textContent = this.reason
+      ? t("cover.review", { msg: reasonText(this.reason) })
+      : t("state.review");
+    head.appendChild(why);
+    box.appendChild(head);
+
+    for (const c of cands) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "cand";
+      b.disabled = this.busy;
+
+      const main = document.createElement("span");
+      main.className = "cand-main";
+      const nm = document.createElement("span");
+      nm.className = "cand-name";
+      nm.textContent = c.name || String(c.musicId);
+      const sub = document.createElement("span");
+      sub.className = "cand-sub";
+      sub.textContent = [(c.artists || []).join(", "), c.album].filter(Boolean).join(" · ");
+      main.append(nm, sub);
+      b.appendChild(main);
+
+      const use = document.createElement("span");
+      use.className = "cand-score";
+      use.textContent = t("cover.useThis");
+      b.appendChild(use);
+
+      b.title = t("lyrics.applyThis", { name: nm.textContent });
+      b.addEventListener("click", () => this.useCandidate(c.musicId));
+      box.appendChild(b);
+    }
   },
 
   renderSection(list, emptyNote, entries, deletable) {
@@ -6214,7 +6279,7 @@ const cover = {
     if (label) $("coverBusyText").textContent = label;
     // Every tile goes dead for the duration: two rewrites at once would race on
     // the same file, and the file is the one thing that must not be lost.
-    document.querySelectorAll("#cover .tile-btn, #cover .tile-del").forEach((b) => {
+    document.querySelectorAll("#cover .tile-btn, #cover .tile-del, #cover .cand").forEach((b) => {
       b.disabled = this.busy;
     });
     this.syncButtons();
@@ -6224,6 +6289,11 @@ const cover = {
     this.setBusy(label);
     try {
       this.data = await call();
+      // The candidate list was about the state before this call: whatever it
+      // answered is on screen as a tile now, so offering the list as well would
+      // be offering a second choice for a question that is settled.
+      this.candidates = null;
+      this.reason = "";
       this.version++;
       this.render();
       // The file itself is rewritten by now, so its row in the list is out of
@@ -6260,8 +6330,50 @@ const cover = {
   },
 
   fetch() {
+    if (this.data && !this.data.musicId) return this.search();
     return this.run(t("cover.fetching"),
       () => post("/api/cover/fetch", { path: this.path }),
+      t("cover.fetched"), "cover.fetchFailed");
+  },
+
+  // search asks the catalogue which song this file is. It is what the button
+  // means when the file carries no id: not "no official cover exists" but
+  // "find it by name".
+  async search() {
+    this.setBusy(t("cover.searching"));
+    try {
+      const res = await post("/api/cover/search", { path: this.path });
+      if (res.auto && res.musicId) {
+        // Certain enough to take without asking — and the click was already
+        // the ask, so this is not an unasked write: fetch exactly the song the
+        // matcher picked, which is the same request a candidate click makes.
+        const ok = await this.run(t("cover.fetching"),
+          () => post("/api/cover/fetch", { path: this.path, musicId: res.musicId }),
+          t("cover.fetched"), "cover.fetchFailed");
+        if (ok) return;
+        // The search picked a song but the artwork would not come down. The
+        // candidates are still worth showing: another recording of it may be.
+      }
+      // Either the matcher would not decide or the fetch of its pick broke:
+      // show the list and the reason, and leave this.data alone — it is still a
+      // manifest, and the tiles beside this list are drawn from it.
+      this.candidates = res.candidates || [];
+      this.reason = res.reason || "";
+      this.renderCandidates();
+      if (!this.candidates.length) {
+        toast(t("cover.review", { msg: reasonText(this.reason) || t("state.review") }), "warn");
+      }
+    } catch (err) {
+      toast(t("cover.searchFailed", { msg: err.message }), "err");
+    } finally {
+      this.setBusy("");
+    }
+  },
+
+  // useCandidate fetches the official artwork of one row the list is offering.
+  useCandidate(musicId) {
+    return this.run(t("cover.fetching"),
+      () => post("/api/cover/fetch", { path: this.path, musicId: musicId }),
       t("cover.fetched"), "cover.fetchFailed");
   },
 
