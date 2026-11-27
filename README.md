@@ -35,6 +35,14 @@ GOOS=android GOARCH=arm64 CGO_ENABLED=0 \
 Windows 上直接双击 `ncm-studio.exe`，界面会被浏览器自己打开，不用先去日志里找地址；
 加 `-no-browser` 可以关掉这个行为（被服务管理器、脚本或管道拉起来时本来也不会开）。
 
+Windows 有两种拿法，按习惯挑一个就行：
+
+- `ncm-studio-<版本>-windows-amd64-setup.exe`——**安装包**。装到当前用户自己的目录
+  （`%LOCALAPPDATA%\Programs\ncm-studio`），不弹 UAC，带开始菜单和桌面快捷方式，
+  在「应用和功能」里能直接卸载（卸载时会问要不要一并删掉封面库和设置）。
+- `ncm-studio-<版本>-windows-amd64.zip`——**免安装**。解压后双击
+  `start-ncm-studio.bat`，整个程序就是那个 `.exe`，拷到哪都能用。
+
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `-host` | `127.0.0.1` | 监听地址；改成 `0.0.0.0` 才会对局域网开放 |

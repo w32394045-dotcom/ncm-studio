@@ -104,25 +104,32 @@ git tag v1.0.1 && git push origin v1.0.1
 也可以手动跑（Actions → build → Run workflow）：`publish` 不勾就只构建、不发版，
 用来验证打包改动；勾上才会建 Release。手动跑不填版本就用 `日期-短commit`。
 
-产物（15 个）：
+产物（17 个）：
 
 | 文件 | 说明 |
 | --- | --- |
-| `ncm-studio-<v>-windows-amd64.zip` / `-arm64.zip` | 解压后双击 `start-ncm-studio.bat`，自动开浏览器 |
+| `ncm-studio-<v>-windows-{amd64,arm64}-setup.exe` | **安装包**：按用户装到 `%LOCALAPPDATA%\Programs\ncm-studio`，带开始菜单/桌面快捷方式和卸载项，不弹 UAC |
+| `ncm-studio-<v>-windows-amd64.zip` / `-arm64.zip` | 免安装：解压后双击 `start-ncm-studio.bat`，浏览器自动开 |
 | `ncm-studio_<v>_amd64.deb` | `apt install ./…deb`，装 `/usr/bin/ncm-studio`，带菜单项和图标 |
 | `ncm-studio-<v>-x86_64.AppImage` | 免安装，双击即跑（AppRun 里会 `xdg-open` 打开界面） |
 | `ncm-studio-linux-{amd64,arm64,arm}` | 单文件，`arm` 是 armv7（树莓派） |
 | `ncm-studio-{darwin-amd64,darwin-arm64}` | macOS Intel / Apple Silicon |
 | `ncm-studio-{freebsd-amd64,freebsd-arm64}` | FreeBSD |
 | `ncm-studio-android-arm64` | Termux 里直接跑 |
-| `ncm-studio-windows-{amd64,arm64}.exe` | 裸 exe，zip 里的那个 |
+| `ncm-studio-windows-{amd64,arm64}.exe` | 裸 exe，zip 里和安装包里的那个 |
 | `checksums.txt` | 上面每个文件的 sha256 |
+
+安装包用 **NSIS** 编：`makensis` 能在 Linux 上直接产出 Windows 安装器，所以 CI 里
+`apt-get install -y nsis` 就够了，不需要 wine、不需要 Windows runner、不需要容器。
+`packaging/windows/make-setup.sh` 跑 `go run ./packaging/icon` 生成 `.ico`，再对每个
+架构调一次 `makensis`；`packaging/windows/ncm-studio.nsi` 是安装器脚本本体。
 
 打包脚本在 `packaging/`，都是普通 shell，可以在任何 Linux 上单独跑：
 
 ```bash
 VERSION=1.0.1 bash packaging/build-linux.sh        # .deb + AppImage
-VERSION=1.0.1 bash packaging/build-windows.sh      # 一键 zip（需要 zip）
+VERSION=1.0.1 bash packaging/build-windows.sh      # 一键 zip + setup.exe（需要 zip、nsis）
+VERSION=1.0.1 bash packaging/windows/make-setup.sh amd64 arm64  # 只打安装包（需要 nsis）
 VERSION=1.0.1 bash packaging/check-linux-packages.sh  # 检查包内容
 bash packaging/release-notes.sh 1.0.1 abc1234      # 发布说明
 ```
@@ -131,6 +138,15 @@ bash packaging/release-notes.sh 1.0.1 abc1234      # 发布说明
 
 - **`.deb` 的版本号不能以字母开头**：tag 是 `v1.0.0`，进 deb 之前必须去掉 `v`。
   版本在 workflow 的 `version` job 里统一归一化，脚本里也各自 `VERSION="${VERSION#v}"` 兜一层。
+- **NSIS 的 `VIProductVersion` 只收 `X.X.X.X`**：手动触发的版本是 `20261127-abc1234`
+  这种没有数字形式的串，直传必挂编译。所以 `make-setup.sh` 另算一个 `VERSIONNUM`
+  （非 `x.y.z` 就退成 `0.0.0.0`），真版本仍然进 `DisplayVersion` 和版本资源。
+- **`ncm-studio.nsi` 必须带 UTF-8 BOM**：没有 BOM 时 makensis 按 ANSI 解，
+  安装界面里的中文（快捷方式名、卸载询问）全是乱码；而编辑工具通常会把 BOM 吃掉，
+  改完这个文件要确认头三个字节还是 `EF BB BF`。
+- **makensis 会先 `cd` 到 .nsi 所在目录再解析路径**：所以 `File` 里指向仓库其它位置的
+  路径（`../../README.md`）是相对 `packaging/windows/` 的，交给它的 `SRCEXE`/`OUTFILE`/
+  `ICON` 一律用绝对路径。
 - **通过 API 上传的文件没有可执行位**：所以 workflow 里一律 `bash packaging/xxx.sh`，
   不要写 `./packaging/xxx.sh`。
 - **`FOO=bar cmd` 这种前缀只在字面量时才算赋值**：`$extra` 展开出的 `GOARM=7`
