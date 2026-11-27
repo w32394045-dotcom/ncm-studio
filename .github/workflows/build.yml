@@ -2,8 +2,9 @@
 #
 # Two triggers, on purpose:
 #   - pushing a tag (v1.2.3) does the whole thing: tests, ten cross-compiled
-#     binaries, the Windows one-click zip and setup .exe, the .deb and the
-#     AppImage, then a GitHub release with all of it attached.
+#     binaries, the Windows one-click zip and setup .exe, a Windows runner that
+#     installs the setup .exe and uninstalls it again to prove it works, the
+#     .deb and the AppImage, then a GitHub release with all of it attached.
 #   - running it by hand builds the same artifacts but stops short of a release
 #     unless "publish" is ticked. That is how a packaging change gets checked
 #     without burning a version number.
@@ -214,6 +215,89 @@ jobs:
             dist/checksums.txt
           if-no-files-found: error
 
+  # ── the setup .exe, installed on a real Windows machine ───────────────────
+  #
+  # makensis is what makes building a Windows installer on Linux possible, but
+  # compiling it proves nothing about what it does: the shortcut targets, the
+  # registry entries and the uninstaller only exist once someone runs it. A
+  # developer's machine is not the place to find that out — a broken TEMP alone
+  # makes every NSIS installer fail — so one Windows runner installs the
+  # artifact silently, checks what appeared, runs the installed program, and
+  # then uninstalls it and checks that the program is gone while user data was
+  # kept.
+  windows-setup:
+    needs: [version, binaries]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: binaries
+          path: dist
+
+      - name: install, check and uninstall the setup .exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = Get-ChildItem dist -Filter "*windows-amd64-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "no setup .exe in the artifact" }
+          Write-Host "setup: $($setup.Name) ($($setup.Length) bytes)"
+
+          # /D= must be the last argument and is taken literally, so the test
+          # directory contains no spaces and no reparse points.
+          $dir = "C:\ncm-studio-ci"
+          Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList "/S", "/D=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "the installer exited $($p.ExitCode)" }
+
+          foreach ($name in @("ncm-studio.exe", "uninstall.exe", "README.md", "说明.txt")) {
+            $path = Join-Path $dir $name
+            if (-not (Test-Path $path)) { throw "not installed: $name" }
+            Write-Host ("ok   {0} ({1} bytes)" -f $name, (Get-Item $path).Length)
+          }
+
+          $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ncm-studio"
+          if (-not (Test-Path $key)) { throw "no uninstall entry, so Apps & features would not list it" }
+          $entry = Get-ItemProperty $key
+          if ($entry.DisplayName -ne "NCM Studio") { throw "DisplayName is '$($entry.DisplayName)'" }
+          if (-not $entry.DisplayVersion) { throw "DisplayVersion is empty" }
+          if (-not $entry.EstimatedSize) { throw "EstimatedSize is empty" }
+          if ($entry.InstallLocation -ne $dir) { throw "InstallLocation is '$($entry.InstallLocation)', want $dir" }
+          Write-Host "ok   uninstall entry: $($entry.DisplayName) $($entry.DisplayVersion), $($entry.EstimatedSize) KiB"
+
+          $menu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\NCM Studio"
+          $lnk = Join-Path $menu "NCM Studio.lnk"
+          if (-not (Test-Path $lnk)) { throw "no start menu shortcut" }
+          if (-not (Test-Path (Join-Path $menu "卸载 NCM Studio.lnk"))) { throw "no uninstall shortcut in the start menu" }
+          $desktop = Join-Path $env:USERPROFILE "Desktop\NCM Studio.lnk"
+          if (-not (Test-Path $desktop)) { throw "no desktop shortcut" }
+          $target = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath
+          if ($target -ne (Join-Path $dir "ncm-studio.exe")) { throw "the start menu shortcut points at '$target'" }
+          Write-Host "ok   shortcuts, pointing at the installed .exe"
+
+          $version = & (Join-Path $dir "ncm-studio.exe") -version
+          if ($LASTEXITCODE -ne 0) { throw "the installed program exited $LASTEXITCODE for -version" }
+          if ($version -notmatch "ncm-studio") { throw "unexpected -version output: $version" }
+          Write-Host "ok   the installed program runs: $version"
+
+          # A cover library outlives the program. A silent uninstall must keep
+          # it: wiping user data cannot be a side effect of removing the app.
+          $dataDir = Join-Path $dir "ncm-studio-data"
+          New-Item -ItemType Directory -Force $dataDir | Out-Null
+          Set-Content (Join-Path $dataDir "keep-me.txt") "cover library placeholder"
+          Start-Process -FilePath (Join-Path $dir "uninstall.exe") -ArgumentList "/S" | Out-Null
+          $gone = $false
+          for ($i = 0; $i -lt 45; $i++) {
+            Start-Sleep -Seconds 1
+            if (-not (Test-Path (Join-Path $dir "ncm-studio.exe"))) { $gone = $true; break }
+          }
+          if (-not $gone) { throw "the uninstaller did not remove the program files" }
+          Write-Host "ok   the uninstaller removed the program files"
+          if (Test-Path $key) { throw "the uninstall entry survived" }
+          if (Test-Path $lnk) { throw "the start menu shortcut survived" }
+          if (Test-Path $desktop) { throw "the desktop shortcut survived" }
+          if (-not (Test-Path (Join-Path $dataDir "keep-me.txt"))) { throw "a silent uninstall deleted user data" }
+          Write-Host "ok   nothing was left behind, and user data was kept"
+
   # ── the Linux packages ────────────────────────────────────────────────────
   linux-packages:
     needs: [version, binaries]
@@ -248,7 +332,7 @@ jobs:
 
   # ── the release ───────────────────────────────────────────────────────────
   release:
-    needs: [version, binaries, linux-packages]
+    needs: [version, binaries, linux-packages, windows-setup]
     if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
