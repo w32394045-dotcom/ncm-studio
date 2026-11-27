@@ -2,8 +2,8 @@
 #
 # Two triggers, on purpose:
 #   - pushing a tag (v1.2.3) does the whole thing: tests, ten cross-compiled
-#     binaries, the Windows one-click zip, the .deb and the AppImage, then a
-#     GitHub release with all of it attached.
+#     binaries, the Windows one-click zip and setup .exe, the .deb and the
+#     AppImage, then a GitHub release with all of it attached.
 #   - running it by hand builds the same artifacts but stops short of a release
 #     unless "publish" is ticked. That is how a packaging change gets checked
 #     without burning a version number.
@@ -186,7 +186,16 @@ jobs:
           ./dist/ncm-studio-linux-amd64 -version
           exit $fail
 
-      - name: windows one-click zip
+      # makensis cross-compiles the Windows setup .exe on Linux, which is what
+      # makes a real installer possible here: no wine, no Windows runner, no
+      # container. The binaries job already sets Go up, which the icon generator
+      # that packaging/windows/make-setup.sh runs needs.
+      - name: install NSIS (the setup .exe compiler)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nsis
+
+      - name: windows one-click zip + setup .exe
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: bash packaging/build-windows.sh
