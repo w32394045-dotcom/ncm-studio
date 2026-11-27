@@ -1,0 +1,83 @@
+package main
+
+import (
+	"net"
+	"testing"
+)
+
+// TestPickListenerSkipsBusyPort proves the behaviour that keeps a second copy
+// of the program from dying on startup: a taken port is stepped over, and the
+// listener that comes back is one a browser can actually reach.
+func TestPickListenerSkipsBusyPort(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("occupy a port: %v", err)
+	}
+	defer busy.Close()
+	busyPort := busy.Addr().(*net.TCPAddr).Port
+	if busyPort+9 > 65535 {
+		t.Skipf("port %d leaves no room to walk up from", busyPort)
+	}
+
+	ln, port, err := pickListener("127.0.0.1", busyPort)
+	if err != nil {
+		t.Fatalf("pickListener: %v", err)
+	}
+	defer ln.Close()
+
+	if port == busyPort {
+		t.Fatalf("pickListener returned the busy port %d", busyPort)
+	}
+	if port == 0 {
+		t.Fatal("pickListener returned port 0; the caller needs the real one")
+	}
+	// The port is only useful if the listener is really listening on it: a
+	// servable socket is what the URL in the log promises.
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("dial the listener on %s: %v", ln.Addr(), err)
+	}
+	conn.Close()
+}
+
+// TestPickListenerPortZero checks the "let the OS choose" request, which is how
+// the caller asks for any free port rather than a specific one.
+func TestPickListenerPortZero(t *testing.T) {
+	ln, port, err := pickListener("127.0.0.1", 0)
+	if err != nil {
+		t.Fatalf("pickListener: %v", err)
+	}
+	defer ln.Close()
+
+	if port <= 0 {
+		t.Fatalf("pickListener reported port %d, want a port the OS assigned", port)
+	}
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("dial the listener on %s: %v", ln.Addr(), err)
+	}
+	conn.Close()
+}
+
+// TestBrowserWanted pins the rules for opening a browser, which is the only
+// part of that feature that can be tested without a desktop.
+func TestBrowserWanted(t *testing.T) {
+	cases := []struct {
+		name        string
+		noBrowser   bool
+		interactive bool
+		want        bool
+	}{
+		{name: "double-clicked", noBrowser: false, interactive: true, want: true},
+		{name: "flag says no", noBrowser: true, interactive: true, want: false},
+		{name: "started by a service", noBrowser: false, interactive: false, want: false},
+		{name: "both", noBrowser: true, interactive: false, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := browserWanted(tc.noBrowser, tc.interactive); got != tc.want {
+				t.Fatalf("browserWanted(%v, %v) = %v, want %v", tc.noBrowser, tc.interactive, got, tc.want)
+			}
+		})
+	}
+}

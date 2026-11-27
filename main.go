@@ -8,10 +8,12 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -28,7 +30,8 @@ import (
 func main() {
 	var (
 		host      = flag.String("host", "127.0.0.1", "address to bind; use 0.0.0.0 to serve the local network")
-		port      = flag.Int("port", 8080, "port to listen on")
+		port      = flag.Int("port", 8080, "port to listen on; if it is taken the next nine ports are tried")
+		noBrowser = flag.Bool("no-browser", false, "do not open the UI in a browser on startup")
 		dir       = flag.String("dir", "", "directory to scan for .ncm files (default: home)")
 		output    = flag.String("output", "", "directory for decrypted files (default: <dir>/ncm-output)")
 		workers   = flag.Int("workers", 3, "number of files to process at once")
@@ -62,15 +65,33 @@ func main() {
 		*configDir = defaultConfigDir(home)
 	}
 
-	mode, err := parseLyricsMode(*lyrics)
-	if err != nil {
-		log.Fatalf("lyrics: %v", err)
+	// Everything the program is about to touch, gathered up front because a
+	// failure before the UI exists has to name all of it: on Windows the console
+	// window goes away with the process and takes the message with it.
+	dirs := startupDirs{
+		Scan:      *dir,
+		Output:    *output,
+		Workspace: *workspace,
+		Settings:  *configDir,
+	}
+	if dirs.Workspace == "" {
+		dirs.Workspace = store.DefaultWorkspace(home)
 	}
 
-	st, err := store.Open(*configDir, store.DefaultConfig(home))
+	mode, err := parseLyricsMode(*lyrics)
 	if err != nil {
-		log.Fatalf("open settings in %s: %v", *configDir, err)
+		startupFatal(dirs, "lyrics: %v", err)
 	}
+
+	// The settings directory is the one piece of state a freshly unzipped copy
+	// may not be able to create: a managed profile, a read-only folder, a home
+	// directory that policy hides. Refusing to start over that is not worth it,
+	// so openStore moves somewhere writable and says where.
+	st, settingsDir, err := openStore(*configDir, store.DefaultConfig(home), flagPassed("config"))
+	if err != nil {
+		startupFatal(dirs, "%v", err)
+	}
+	dirs.Settings = settingsDir
 	// Flags win over saved settings on every start, so the config file cannot
 	// silently pin a directory the user has since changed on the command line.
 	if err := st.Update(func(c *store.Config) {
@@ -101,9 +122,13 @@ func main() {
 			c.Workspace = store.DefaultWorkspace(home)
 		}
 	}); err != nil {
-		log.Fatalf("save settings: %v", err)
+		// Not fatal: Update has already merged the change in memory, and the
+		// settings page still works. An unwritable directory is worth a line in
+		// the log, not the exit the user reported as a crash.
+		log.Printf("save settings: %v", err)
 	}
 	cfg := st.Config()
+	dirs.Scan, dirs.Output, dirs.Workspace = cfg.Dir, cfg.Output, cfg.Workspace
 
 	caches := &lyricCaches{}
 	pool := job.New(cfg.Workers, makeProcessor(st, caches))
@@ -154,9 +179,16 @@ func main() {
 	// The revision is shown in the about panel beside the version; both are
 	// stamped at link time by the release build.
 	web.BuildCommit = buildCommit
-	addr := fmt.Sprintf("%s:%d", *host, *port)
+	// The port is not a choice the user made so much as where the UI happens to
+	// be reachable. If something else owns it, walking forward is the difference
+	// between the program starting and the user double-clicking an exe that
+	// closes before it shows anything.
+	ln, actualPort, err := pickListener(*host, *port)
+	if err != nil {
+		startupFatal(dirs, "server: %v", err)
+	}
 	httpSrv := &http.Server{
-		Addr:              addr,
+		Addr:              fmt.Sprintf("%s:%d", *host, actualPort),
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 15 * time.Second,
 		// No write timeout: the event stream and large downloads are both
@@ -167,16 +199,28 @@ func main() {
 	log.Printf("  scanning : %s", cfg.Dir)
 	log.Printf("  output   : %s", cfg.Output)
 	log.Printf("  workspace: %s", cfg.Workspace)
-	log.Printf("  settings : %s", *configDir)
+	log.Printf("  settings : %s", settingsDir)
 	log.Printf("  lyrics   : %s", lyricsModeName(cfg.Lyrics))
 	if *host != "127.0.0.1" && *host != "localhost" {
 		log.Printf("  note: bound to %s — anyone on this network can reach the UI", *host)
 	}
-	log.Printf("open http://%s", displayAddr(*host, *port))
+	if actualPort != *port && *port != 0 {
+		log.Printf("  note: port %d is in use; using %d instead", *port, actualPort)
+	}
+	log.Printf("open http://%s", displayAddr(*host, actualPort))
+
+	// Opening the browser is for the person who double-clicked the program. A
+	// process started by a service manager or writing to a pipe has nobody to
+	// show a page to, and an unexpected tab is a side effect nobody asked for.
+	if browserWanted(*noBrowser, interactiveConsole()) {
+		if err := openBrowser(browserURL(*host, actualPort)); err != nil {
+			log.Printf("open browser: %v", err)
+		}
+	}
 
 	errCh := make(chan error, 1)
 	go func() {
-		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()
@@ -186,7 +230,7 @@ func main() {
 
 	select {
 	case err := <-errCh:
-		log.Fatalf("server: %v", err)
+		startupFatal(dirs, "server: %v", err)
 	case <-stop:
 		log.Println("shutting down")
 	}
@@ -270,6 +314,146 @@ func displayAddr(host string, port int) string {
 	default:
 		return fmt.Sprintf("%s:%d", host, port)
 	}
+}
+
+// startupDirs is the set of directories the program is about to use. It exists
+// so that a failure before the UI exists can say what was involved: the user
+// whose program disappeared has no other way to learn which directory to fix.
+type startupDirs struct {
+	Scan      string
+	Output    string
+	Workspace string
+	Settings  string
+}
+
+// startupFatal reports a failure that stops the program before it has a UI, and
+// exits non-zero. It replaces log.Fatalf at startup because on Windows a
+// double-clicked program's console closes with the process, so a plain fatal
+// message is a flash and then nothing; holdOnStartupFailure keeps that window
+// open long enough to be read, and is a no-op on the platforms where the
+// terminal survives.
+func startupFatal(dirs startupDirs, format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	log.Printf("%s", msg)
+	holdOnStartupFailure(msg, dirs)
+	os.Exit(1)
+}
+
+// openStore opens the settings store, moving to a writable directory when the
+// requested one cannot be created.
+//
+// The directory a double-clicked program derives from the user's home is not
+// always writable, and there is nobody to tell the user to fix it. Falling back
+// beside the executable (where the workspace already defaults to, so a copied
+// program folder stays self-contained) and then to the temp directory keeps the
+// program usable. An explicit -config is honored as given: the user picked it.
+//
+// The directory actually used is returned so that the startup log and every
+// later message name it rather than the one that was requested.
+func openStore(dir string, defaults store.Config, explicit bool) (*store.Store, string, error) {
+	candidates := []string{dir}
+	if !explicit {
+		if exe, err := os.Executable(); err == nil {
+			candidates = append(candidates, filepath.Join(filepath.Dir(exe), "ncm-studio-data", "config"))
+		}
+		candidates = append(candidates, filepath.Join(os.TempDir(), "ncm-studio-config"))
+	}
+	var firstErr error
+	for i, candidate := range candidates {
+		st, err := store.Open(candidate, defaults)
+		if err == nil {
+			if i > 0 {
+				log.Printf("settings: %s cannot be used (%v); falling back to %s", dir, firstErr, candidate)
+			}
+			return st, candidate, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	return nil, dir, fmt.Errorf("open settings in %s: %w", dir, firstErr)
+}
+
+// pickListener binds host:port, walking up to nine ports further when the one
+// asked for is taken, and letting the OS assign one when none of those are free.
+//
+// A busy port is the most common reason a second copy fails to start and, in a
+// double-clicked program, the least readable: the window is already gone before
+// anyone sees which port it wanted. The port is not a setting the user
+// deliberately pinned, so moving is the right answer rather than exiting.
+func pickListener(host string, port int) (net.Listener, int, error) {
+	var firstErr error
+	for p := port; p <= port+9 && p <= 65535; p++ {
+		if p < 0 {
+			continue
+		}
+		ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(p)))
+		if err == nil {
+			// p may be 0 (the OS was asked to choose), so the port that is
+			// reported back comes from the socket rather than the loop.
+			actual, err := listenerPort(ln)
+			if err != nil {
+				ln.Close()
+				return nil, 0, err
+			}
+			return ln, actual, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	if err != nil {
+		if firstErr != nil {
+			return nil, 0, fmt.Errorf("%w (no port could be assigned either: %v)", firstErr, err)
+		}
+		return nil, 0, err
+	}
+	actual, err := listenerPort(ln)
+	if err != nil {
+		ln.Close()
+		return nil, 0, err
+	}
+	return ln, actual, nil
+}
+
+// listenerPort reads the port a listener actually bound. It is split out
+// because both the walk-forward path and the OS-assigned path need it, and the
+// number the caller logs has to be the socket's, not the requested one.
+func listenerPort(ln net.Listener) (int, error) {
+	_, portStr, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(portStr)
+}
+
+// browserURL is what the browser is pointed at. A wildcard bind is reachable on
+// loopback, which is what a browser on the same machine should open; 0.0.0.0
+// and :: are addresses to listen on, not pages to visit.
+func browserURL(host string, port int) string {
+	switch host {
+	case "", "0.0.0.0", "::", "[::]":
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/"
+}
+
+// browserWanted is the decision to open the UI in a browser, kept apart from
+// the act so that the rules can be tested without a desktop.
+func browserWanted(noBrowser, interactive bool) bool {
+	return !noBrowser && interactive
+}
+
+// interactiveConsole reports whether the program was started from a console
+// window rather than by a service manager, a pipe or a CI job. os.Stdout being
+// a character device is the portable way to ask that.
+func interactiveConsole() bool {
+	info, err := os.Stdout.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
 }
 
 // lyricCaches hands out one lyric client per cache directory.
