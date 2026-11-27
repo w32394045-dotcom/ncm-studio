@@ -33,8 +33,10 @@ emit() { # emit <file> <platform> <how>
   printf '| %s | `%s` | %s |\n' "$2" "$1" "$3"
 }
 
-emit "ncm-studio-${v}-windows-amd64.zip" "Windows x64" "解压后双击 start-ncm-studio.bat"
-emit "ncm-studio-${v}-windows-arm64.zip" "Windows on ARM" "同上"
+emit "ncm-studio-${v}-windows-amd64-setup.exe" "Windows x64 安装包" "双击安装：开始菜单/桌面快捷方式，自带卸载"
+emit "ncm-studio-${v}-windows-arm64-setup.exe" "Windows on ARM 安装包" "同上"
+emit "ncm-studio-${v}-windows-amd64.zip" "Windows x64（免安装）" "解压后双击 start-ncm-studio.bat"
+emit "ncm-studio-${v}-windows-arm64.zip" "Windows on ARM（免安装）" "同上"
 emit "ncm-studio_${v}_amd64.deb" "Debian / Ubuntu" "\`sudo apt install ./ncm-studio_${v}_amd64.deb\`"
 emit "ncm-studio-${v}-x86_64.AppImage" "Linux（免安装）" "chmod +x 后直接运行，双击也行"
 emit "ncm-studio-linux-amd64" "Linux x64 单文件" "\`./ncm-studio-linux-amd64\`"
@@ -70,16 +72,31 @@ cat <<'EOF'
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
 | `-host` | `127.0.0.1` | 监听地址；`0.0.0.0` 才会对局域网开放 |
-| `-port` | `8080` | 网页端口 |
+| `-port` | `8080` | 网页端口；被占用时自动顺延到下一个空闲端口 |
 | `-dir` | 主目录 | 扫描 `.ncm` 的目录 |
 | `-output` | `<dir>/ncm-output` | 解密输出目录 |
 | `-workers` | `3` | 同时解密几个文件（1–16） |
 | `-lyrics` | `both` | `off` / `embed` / `both` / `file` |
 | `-workspace` | 程序所在目录 | 封面库、歌词缓存的存放位置 |
 | `-config` | 系统配置目录 | 设置文件位置 |
+| `-no-browser` | 关 | 启动时不自动打开浏览器 |
 | `-version` | | 打印版本号 |
 
 ## 这一版里有什么
+
+- **Windows 双击不再闪退**。以前端口被占（8080 很热门）或者设置目录写不进去时，
+  程序记一行错就退出，控制台窗口跟着一起消失，看起来就是"一闪就没了、打不开"。
+  现在：端口被占自动往后顺延（最多九个，再不行由系统分配）；设置目录不可写就退到
+  exe 旁边的 `ncm-studio-data\config`、再退到系统临时目录，并说明实际用的是哪个；
+  真的起不来时窗口会停住、把原因和四个目录列出来等你按回车，而不是自己消失。
+- **双击 exe 会自动打开界面**。以前只会打印一个地址，得自己去浏览器里敲；
+  被服务管理器或管道拉起来时不会多开标签页，`-no-browser` 可以关掉。
+- **没有歌曲 ID 的文件也能按名称找封面**。封面编辑器里那个按钮以前在文件不带
+  `musicId` 时整个隐藏，现在会变成「按名称查找」：把握足够就直接取官方大图并记住搜到的
+  ID；把握不够就把候选（歌名 · 歌手 · 专辑）列出来，挑一首点「用这首」才取它的图。
+  判定标准与批量补封面、补歌词同一套，不确定就不写。
+
+## 上一版（v1.0.0）里有什么
 
 - **扫描大小过滤**（设置页）：数字 + KB/MB/GB 单位，默认跳过小于 500 KB 的文件；
   这类文件基本都是没下完或损坏的。被跳过的行仍然列出来并写明原因，不是悄悄消失。

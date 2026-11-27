@@ -142,7 +142,29 @@ bash packaging/release-notes.sh 1.0.1 abc1234      # 发布说明
   Go 源文件里全是中文注释和 `t("覆盖")` 这类字符串，**别用 PowerShell 改源码**。
   用编辑工具，或者从仓库里取回正确的那份再改。
 - Windows 的 `os.Rename` 覆盖已存在文件会失败（`Access is denied`），
-  所以 `internal/tag` 和 `internal/web` 里所有「重写后改名」的测试在 Windows 上会红。
-  它们要在手机上跑，那里的文件系统语义才是真的。
+  所以 `internal/tag` 和 `internal/web` 里所有「重写后改名」的测试在 Windows 上会红
+  （目前约 51 个）。它们要在手机上跑，那里的文件系统语义才是真的。在本机验证改动时，
+  拿改动前的失败清单做基线比对，别去追这些平台差异。
+- **Windows 上 `core.autocrlf=true` 会让 `gofmt -l` 把所有文件都列出来**：工作树写成
+  CRLF，而 gofmt 按 LF 判断，于是每个文件都"格式不对"，CI（Linux）却是绿的。
+  在仓库里 `git config core.autocrlf false` 再重新 checkout 一次，`gofmt -l .` 才可信。
 - 测试夹具里的 FLAC 必须让音频帧**跟在元数据链后面**。先写文件再 append 音频会把
   音频塞到 PADDING 块后面，链就走不通了——这会让人以为是代码坏了。
+
+## Windows 上双击启动
+
+双击 exe 是这个项目最容易坏的一条路径，而且坏了没有日志：控制台窗口会随进程一起消失，
+用户看到的就是「一闪就没了、打不开」。所以**启动期不允许因为「端口被占」「设置目录
+不可写」就退出**：
+
+- `pickListener`（`main.go`）先试 `-port`，被占用就往后顺延九个，再不行让系统分配，
+  日志打印的是**实际**端口。端口不是用户钉死的设置，让位比退出合理。
+- 设置目录不可写时 `openStore` 退到 exe 旁的 `ncm-studio-data\config`、再退到系统临时
+  目录，并把实际用的目录写进启动日志；启动时那一次保存设置失败也只 log 不退出。
+- 启动期的致命错误走 `startupFatal` → `holdOnStartupFailure`：Windows 且是交互式控制台
+  时，把原因和四个目录打出来、等一次回车再退出（`main_windows.go`）。
+- 浏览器由程序自己开（`main_windows.go` / `main_other.go`，`-no-browser` 可关），
+  而且只在交互式控制台里开：服务管理器、管道、CI 里凭空多一个标签页没人要。
+  `packaging/windows/start-ncm-studio.bat` 因此不再自己开浏览器，只负责把 exe 拉起来
+  并在出错时 `pause`。
+
