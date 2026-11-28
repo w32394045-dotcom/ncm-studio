@@ -386,9 +386,17 @@ func TestBrowseMkdirRenameDelete(t *testing.T) {
 	}
 
 	// Renaming onto an existing file must be refused, not silently clobbered.
+	// The body is marshalled rather than pasted together: a Windows path is full
+	// of backslashes, and in a JSON string they are escapes.
 	write(t, filepath.Join(cfg.Output, "taken.flac"), "x")
-	resp, err := http.Post(srv.URL+"/api/rename", "application/json",
-		strings.NewReader(`{"from":"`+filepath.Join(cfg.Output, "renamed.flac")+`","to":"`+filepath.Join(cfg.Output, "taken.flac")+`"}`))
+	clobber, err := json.Marshal(map[string]string{
+		"from": filepath.Join(cfg.Output, "renamed.flac"),
+		"to":   filepath.Join(cfg.Output, "taken.flac"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Post(srv.URL+"/api/rename", "application/json", bytes.NewReader(clobber))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -566,7 +574,13 @@ func TestCrossSiteRequestIsRefused(t *testing.T) {
 
 	send := func(t *testing.T, headers map[string]string, path string) int {
 		t.Helper()
-		body := bytes.NewReader([]byte(`{"paths":["` + path + `"]}`))
+		// Marshalled, not pasted together: a Windows path's backslashes are
+		// escapes inside a JSON string, and a hand-built body is invalid there.
+		payload, err := json.Marshal(map[string][]string{"paths": {path}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := bytes.NewReader(payload)
 		req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/delete", body)
 		if err != nil {
 			t.Fatal(err)

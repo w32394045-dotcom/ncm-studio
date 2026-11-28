@@ -93,7 +93,15 @@ func SetCover(path string, cover []byte, mime string, onProgress ProgressFunc) e
 	if err := out.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	// Same rule as the lyrics rewrite: on Windows the source has to be closed
+	// before the temporary can replace it, or the rename fails with "Access is
+	// denied" after the whole track has already been copied. The in-place path
+	// above returns while the handle is still needed, which is why this close
+	// sits here rather than in the deferred one.
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return replaceFile(tmp, path)
 }
 
 // coverInPlace replaces the PICTURE block without copying the audio, reporting

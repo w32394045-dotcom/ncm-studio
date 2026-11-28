@@ -177,7 +177,14 @@ func SetLyrics(path string, l Lyrics, credit Credit, onProgress ProgressFunc) (e
 	if err := out.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	// The source handle has done its work, and on Windows an open file cannot be
+	// replaced — not even by this process. Leaving it to the deferred Close meant
+	// every lyrics write failed there at the very last step, after copying the
+	// whole track; see replaceFile.
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return replaceFile(tmp, path)
 }
 
 // lyricKeys are the comment keys a lyrics rewrite owns. Anything else in the
