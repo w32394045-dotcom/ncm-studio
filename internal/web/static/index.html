@@ -315,6 +315,8 @@ main{ flex:1 1 auto; display:flex; flex-direction:column; }
 .field{ display:flex; flex-direction:column; gap:6px; }
 .field > label{ font-size:13.5px; font-weight:600; }
 .field .hint{ font-size:12.5px; color:var(--fg-soft); line-height:1.45; }
+/* A hint that is also the retry for what it is complaining about. */
+.field .hint.linky{ color:var(--danger); cursor:pointer; text-decoration:underline; text-underline-offset:2px; }
 /* The one part of a hint that is an answer rather than an explanation: what a
    vendor said when it refused. */
 .field .hint .note-err{ color:var(--danger); }
@@ -2387,7 +2389,11 @@ function showTab(name, opts) {
   }
   if (name === "ai") {
     syncDirField("aiDir", "aiRecursive");
-    if (!A.settingsLoaded) { A.settingsLoaded = true; loadAISettings(); }
+    // Retried here rather than once per page load: a request that failed (the
+    // program was restarting, the browser had lost the connection) is worth one
+    // more try the next time the panel is opened, and that is exactly what an
+    // unset flag means now.
+    if (!A.settingsLoaded || !A.view) loadAISettings();
     if (!A.loaded || (opts && opts.reload)) scanAI();
     connectAI();
     loadAIState();
@@ -4734,6 +4740,10 @@ const A = {
   busy: new Set(), previews: new Map(),
   running: false, batch: { total: 0, done: 0 },
   loaded: false, connected: false, settingsLoaded: false,
+  // settingsError is why the provider list is not on screen. It is shown, not
+  // swallowed: the panel used to fall back to an empty dropdown, which looks
+  // like a program bug rather than a failed request.
+  settingsError: "",
   // view is the providers answer: which vendors exist, which have a key, and
   // which one is active.
   view: null,
@@ -5103,11 +5113,39 @@ async function loadAIState() {
 }
 
 /* ── Translation settings ───────────────────────────────────────────────── */
+// loadAISettings fetches the provider list.
+//
+// Failure is not marked as "loaded": the panel keeps a visible reason and a
+// retry, and opening the tab again asks once more. The earlier version set the
+// one-shot flag before the request and swallowed the error, so a single failed
+// call left the provider and model dropdowns empty for the life of the page —
+// unfillable without a reload, and indistinguishable from a broken control.
 async function loadAISettings() {
   try {
     A.view = await api("/api/ai/providers");
+    A.settingsLoaded = true;
+    A.settingsError = "";
     renderAISettings();
-  } catch (_) {}
+  } catch (err) {
+    A.settingsLoaded = false;
+    A.settingsError = (err && err.message) || "";
+    renderAISettingsError();
+  }
+}
+
+function renderAISettingsError() {
+  const sel = $("aiProvider");
+  sel.innerHTML = "";
+  const o = document.createElement("option");
+  o.value = "";
+  o.textContent = t("ai.providerUnavailable");
+  sel.appendChild(o);
+  sel.disabled = false;
+
+  const hint = $("aiProviderHint");
+  hint.textContent = t("ai.providerLoadFailed", { msg: A.settingsError || t("common.unknown") });
+  hint.classList.add("linky");
+  hint.onclick = () => loadAISettings();
 }
 
 function currentAIProvider() {
@@ -5118,6 +5156,17 @@ function currentAIProvider() {
 function renderAISettings() {
   const v = A.view;
   if (!v) return;
+  // A payload with no providers cannot be drawn around: say why instead of
+  // leaving two empty dropdowns behind.
+  if (!Array.isArray(v.providers) || v.providers.length === 0) {
+    A.settingsError = A.settingsError || "";
+    renderAISettingsError();
+    return;
+  }
+  const hint = $("aiProviderHint");
+  hint.textContent = "";
+  hint.classList.remove("linky");
+  hint.onclick = null;
 
   const sel = $("aiProvider");
   sel.innerHTML = "";

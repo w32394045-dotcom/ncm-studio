@@ -631,3 +631,22 @@ func TestCrossSiteRequestIsRefused(t *testing.T) {
 		t.Errorf("POST /api/delete with no headers = %d, want 200", code)
 	}
 }
+
+// TestTheUIIsNeverCached pins the header that keeps an upgraded program from
+// being driven by the previous version's page. The symptom of getting it wrong
+// is a panel that draws nothing, which reads as a broken feature rather than a
+// stale tab.
+func TestTheUIIsNeverCached(t *testing.T) {
+	srv, _, _ := newTestServer(t, nil)
+
+	for _, path := range []string{"/", "/i18n.json"} {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		resp.Body.Close()
+		if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+			t.Errorf("GET %s: Cache-Control = %q, want no-store", path, got)
+		}
+	}
+}

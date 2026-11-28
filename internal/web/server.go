@@ -129,7 +129,7 @@ func (s *Server) Handler() http.Handler {
 	if err != nil {
 		panic(err)
 	}
-	mux.Handle("GET /", http.FileServer(http.FS(static)))
+	mux.Handle("GET /", noStore(http.FileServer(http.FS(static))))
 
 	mux.HandleFunc("GET /api/state", s.handleState)
 	mux.HandleFunc("POST /api/config", s.handleConfig)
@@ -912,4 +912,19 @@ func uniquePath(path string) (string, error) {
 			return "", err
 		}
 	}
+}
+
+// noStore marks the embedded UI as uncacheable.
+//
+// The page and the binary are one artifact: an upgraded program with a browser
+// still holding yesterday's index.html would run last version's JavaScript
+// against this version's API, and the symptom is a panel that draws nothing —
+// which reads as a broken feature rather than a stale tab. The page is a few
+// hundred kilobytes over loopback, so re-reading it costs nothing worth
+// caching for.
+func noStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
 }
