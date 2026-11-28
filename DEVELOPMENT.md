@@ -66,6 +66,16 @@ node tools/check-static.cjs
   为中转，同路径并发写会互相覆盖，最后两个 rename 有一个必然失败。
 - 测试里凡是读 `/api/files` 或 `/api/audio` 的地方，如果造的是几 KB 的假音频，
   要在 setup 里把 `store.MinSize` 关掉（默认 500 KB），否则会被大小过滤挡掉。
+- `.ncm` 的元数据块可能是空的（第三方工具存的、客户端没写的）。`ncm.Open` 对此保持
+  `Meta == nil`，所以 **pipeline 必须能在没有元数据时工作**：标题/歌手从源文件名拆
+  （`lyric.ParseName`），没有 `musicId` 时按名字搜一次（`lyric.SearchPool` + `lyric.Decide`），
+  只有判定为 Auto 才把命中的 ID/歌名/歌手/专辑写进文件——不确定就只往 Warnings 里写原因。
+  这条"能确认才写"是 lyrics / 封面补全 / 封面搜索三个入口共用的线。
+- 那次搜索的候选池由 `lyric.SearchPool` 提供，补歌词（`backfill`）和解密（`pipeline`）
+  都调它：两处各写一份，就会有两套去重和"第一个查询有结果就不再问第二个"的规则。
+- 测试里要造 `.ncm` 容器（本程序只读不写）时，看 `internal/pipeline/ncm_fixture_test.go`：
+  它按真实格式写容器（同样的固定密钥与"弱化 RC4"），再用真实 `ncm.Open` 读回来，
+  所以测的是真链路而不是桩。
 
 ## 性能取向：先量，再改
 
