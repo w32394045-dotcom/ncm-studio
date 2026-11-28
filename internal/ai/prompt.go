@@ -16,9 +16,22 @@ import (
 // numbered list invites the model to renumber, a blank-line-separated block
 // invites it to merge two short lines into one, and both of those produce a
 // translation that is a line out of step with the music from that point on.
+//
+// The prompt asks for meaning rather than a faithful gloss on purpose: a
+// word-for-word rendering of a lyric reads like a machine translation, and the
+// user wants something that could be sung, not a crib of the original. The
+// freedom to reword is scoped to the words only — the line count, the order and
+// the shape of the reply are still exact, so a freer translation still lands
+// line for line on the music.
 func buildPrompt(lines []string, target string) (system, user string, err error) {
 	system = strings.Join([]string{
 		"You translate song lyrics.",
+		"Translate the meaning and the feeling, not the words. The result must read like a lyric written in the target language, not like a gloss of the source.",
+		"You may add or drop small words (articles, classifiers, particles) and reorder a phrase when the target language needs it to sound natural.",
+		"You may not lose an image, a pun, a joke or a mood, and you may not add anything the source does not say.",
+		"Translate idioms, slang, colloquialisms and interjections as the equivalent thing a songwriter would write in the target language, never word for word.",
+		"Keep the short, line-by-line feel of a lyric: one line in, one line out, and keep each line brief. This is something to be sung, not prose, so do not merge two lines into one or split one into two to make it read better.",
+		"Keep proper names as they are; render sounds and wordless shouts the way the target language normally does.",
 		"You are given a JSON array of lyric lines and a target language.",
 		"You reply with JSON and nothing else, in exactly this shape:",
 		`{"lines": ["...", "..."]}`,
@@ -26,6 +39,7 @@ func buildPrompt(lines []string, target string) (system, user string, err error)
 		"Never merge, split, drop, reorder or renumber lines.",
 		"A line that is already in the target language, or that carries no words to translate (an instrumental mark, a name, a sound), is copied through unchanged.",
 		"Do not add timestamps, headers, notes, explanations or romanisation.",
+		"Do not write a literal gloss, with or without a freer version beside it in brackets, and do not explain a line in parentheses.",
 		"Do not wrap the JSON in a code fence.",
 	}, "\n")
 

@@ -257,6 +257,48 @@ func TestReplyShapes(t *testing.T) {
 	}
 }
 
+// The translation is meant to read as a lyric in the target language, not as a
+// word-for-word gloss, so the prompt has to ask for meaning. This test pins
+// that ask together with the hard constraints around it: strengthening the
+// wording must not quietly drop the line count, the JSON shape or the ban on
+// timestamps and commentary.
+func TestPromptAsksForMeaningNotLiteral(t *testing.T) {
+	system, user, err := buildPrompt([]string{"きみのこえ", "ひめごと"}, "简体中文")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{
+		"Translate the meaning",
+		"not like a gloss of the source",
+		"never word for word",
+		"idioms",
+	} {
+		if !strings.Contains(system, want) {
+			t.Errorf("the prompt no longer asks for meaning over literalism: missing %q", want)
+		}
+	}
+
+	for _, want := range []string{
+		"You reply with JSON and nothing else",
+		`{"lines": ["...", "..."]}`,
+		"exactly as many entries as the input",
+		"same order",
+		"Never merge, split, drop, reorder or renumber lines",
+		"Do not add timestamps",
+		"Do not write a literal gloss",
+		"Do not wrap the JSON in a code fence",
+	} {
+		if !strings.Contains(system, want) {
+			t.Errorf("a hard constraint was dropped from the prompt: missing %q", want)
+		}
+	}
+
+	if !strings.Contains(user, "简体中文") || !strings.Contains(user, "きみのこえ") {
+		t.Errorf("the user message lost the target language or the lines: %q", user)
+	}
+}
+
 // A translation that is a line out is worse than none, because it looks right.
 func TestLineCountMismatchIsRefused(t *testing.T) {
 	s := newServer(t, `{"choices":[{"message":{"content":"{\"lines\":[\"only one\"]}"}}]}`)
