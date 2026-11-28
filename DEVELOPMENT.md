@@ -167,10 +167,16 @@ bash packaging/release-notes.sh 1.0.1 abc1234      # 发布说明
 - 改文件用 PowerShell 的 `-replace` + `Set-Content` 会把非 ASCII 字符写成 mojibake，
   Go 源文件里全是中文注释和 `t("覆盖")` 这类字符串，**别用 PowerShell 改源码**。
   用编辑工具，或者从仓库里取回正确的那份再改。
-- Windows 的 `os.Rename` 覆盖已存在文件会失败（`Access is denied`），
-  所以 `internal/tag` 和 `internal/web` 里所有「重写后改名」的测试在 Windows 上会红
-  （目前约 51 个）。它们要在手机上跑，那里的文件系统语义才是真的。在本机验证改动时，
-  拿改动前的失败清单做基线比对，别去追这些平台差异。
+- **Windows 上「自己开着的文件不能改名覆盖」，不是平台的锅而是调用顺序的锅。**
+  `os.Rename(tmp, path)` 要覆盖的那个 `path` 如果本进程还开着句柄（Go 的 `os.Open`
+  只共享读写、不共享删除），会稳定返回 `Access is denied`——而 `SetLyrics` / `SetCover`
+  过去正是"开着源文件 → 写完临时文件 → 改名"，于是 Windows 上每一次写歌词、换封面、
+  写翻译都在最后一步失败，而且是把整条音轨复制完才失败。现在两个函数都先 `f.Close()`
+  再 `replaceFile()`（`internal/tag/replace.go`，顺带重试两次给 antivirus/播放器让路）。
+  如果以后再加"写临时文件再覆盖"的路径，照这个顺序来，否则在 Windows 上必挂。
+- 2026-11 之后 `go test ./...` 在 Windows 上应该是**全绿**的（此前有约 51 个红，全部是上面
+  那条改名问题，含 `server_test.go` 里两处用字符串拼 JSON 导致 Windows 路径反斜杠把 JSON
+  弄坏）。如果又出现一批 `rename ... Access is denied`，先查是不是又开着自己的文件去改名。
 - **Windows 上 `core.autocrlf=true` 会让 `gofmt -l` 把所有文件都列出来**：工作树写成
   CRLF，而 gofmt 按 LF 判断，于是每个文件都"格式不对"，CI（Linux）却是绿的。
   在仓库里 `git config core.autocrlf false` 再重新 checkout 一次，`gofmt -l .` 才可信。
