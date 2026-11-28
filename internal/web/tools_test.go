@@ -554,6 +554,61 @@ func TestConfigPatchCarriesTheToolSettings(t *testing.T) {
 	}
 }
 
+// The audio pages list the audio folder, not the scan folder. Those are two
+// different places — .ncm files are downloaded into one and decrypted audio is
+// written to the other — and defaulting to the scan folder is what made moving
+// the folder on the lyrics page move the conversion's source as well.
+func TestAudioScanDefaultsToTheAudioDir(t *testing.T) {
+	ts := newToolsServer(t)
+	root := ts.store.Config().Dir
+	audio := filepath.Join(root, "decrypted")
+	if err := os.MkdirAll(audio, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// One track in each folder, so the name in the listing says which folder
+	// answered: a scan that still followed Dir would find the other one.
+	ts.track(t, "in-scan.flac", &tag.Tags{Title: "Scan"})
+	inAudio := ts.track(t, "in-audio.flac", &tag.Tags{Title: "Audio"})
+	if err := os.Rename(inAudio, filepath.Join(audio, "in-audio.flac")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.store.Update(func(c *store.Config) { c.AudioDir = audio }); err != nil {
+		t.Fatal(err)
+	}
+
+	// No dir argument: the request has to land on the audio folder.
+	var entries []audioEntry
+	getJSON(t, ts.URL+"/api/audio", &entries)
+	if len(entries) != 1 {
+		t.Fatalf("scanned %d entries, want only the audio folder's one", len(entries))
+	}
+	if entries[0].Name != "in-audio.flac" {
+		t.Errorf("listed %q, want the track from the audio folder", entries[0].Name)
+	}
+
+	// The setting has to be writable through the settings endpoint and visible
+	// in the state the page renders from: a key the patch mechanism dropped
+	// would leave the box empty on every reload.
+	other := filepath.Join(root, "other-audio")
+	postJSON(t, ts.URL+"/api/config", map[string]any{"audioDir": other})
+	if got := ts.store.Config().AudioDir; got != other {
+		t.Errorf("audioDir = %q, want %q", got, other)
+	}
+	var state stateResponse
+	getJSON(t, ts.URL+"/api/state", &state)
+	if got := state.Config.AudioDir; got != other {
+		t.Errorf("state audioDir = %q, want %q", got, other)
+	}
+
+	// Clearing it is how the pages go back to following the output folder, so
+	// an empty value must be accepted rather than ignored.
+	postJSON(t, ts.URL+"/api/config", map[string]any{"audioDir": ""})
+	if got := ts.store.Config().AudioRoot(); got != ts.store.Config().Output {
+		t.Errorf("AudioRoot after clearing = %q, want the output folder", got)
+	}
+}
+
 // The model follows the provider both ways: switching rewrites the field to
 // whatever that provider was last used with, so the panel and the next batch
 // cannot disagree about what will be called.

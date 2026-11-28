@@ -130,14 +130,22 @@ func (a AITranslated) Redoes() bool { return a == AITranslatedRedo }
 // kept in their own file for exactly that reason, so a config copied into a bug
 // report cannot carry one; see ai.go.
 //
-// The three directories are deliberately separate: Dir is what gets scanned,
+// The directories are deliberately separate: Dir is what gets scanned,
 // Output is where decrypted audio lands, and Workspace is where this tool keeps
 // its own files — the cover library, the lyric cache and the history index.
 // Keeping them apart means the output folder can be handed to a music player
 // without dragging the tool's bookkeeping along with it.
 type Config struct {
-	Dir       string     `json:"dir"`
-	Output    string     `json:"output"`
+	Dir    string `json:"dir"`
+	Output string `json:"output"`
+	// AudioDir is where the five audio pages — lyrics, the lyric archive, AI
+	// translation, covers and info — look for files. It is separate from Dir
+	// on purpose: Dir is the .ncm a conversion scans, which is rarely where the
+	// decrypted audio ends up, so tying the two together made changing the
+	// folder on one page silently move the conversion's source. Empty means
+	// "follow Output", which is where a conversion writes anyway; see
+	// AudioRoot.
+	AudioDir  string     `json:"audioDir"`
 	Workspace string     `json:"workspace"`
 	Workers   int        `json:"workers"`
 	Lyrics    LyricsMode `json:"lyrics"`
@@ -207,6 +215,20 @@ func DefaultConfig(home string) Config {
 		Lang:      "",
 		MinSize:   DefaultMinSize(),
 	}
+}
+
+// AudioRoot is the directory the audio pages list: AudioDir when it has been
+// set, and otherwise Output.
+//
+// The fallback is the whole point of keeping AudioDir empty by default: a
+// conversion writes its audio into Output, so the pages that work on that audio
+// follow it without anybody having to repeat the setting — and moving the
+// output folder later carries them along instead of leaving them behind.
+func (c Config) AudioRoot() string {
+	if dir := strings.TrimSpace(c.AudioDir); dir != "" {
+		return dir
+	}
+	return c.Output
 }
 
 // DefaultWorkspace picks where a fresh install keeps its own files.
@@ -439,6 +461,13 @@ func (s *Store) Patch(raw []byte) error {
 	if err := setString("output", &s.config.Output, false); err != nil {
 		return err
 	}
+	// AudioDir is the one directory a patch may clear: an empty value is a
+	// value here, meaning "follow the output folder", and refusing it would
+	// leave a user unable to go back to that. See AudioRoot.
+	if err := setString("audioDir", &s.config.AudioDir, true); err != nil {
+		return err
+	}
+	s.config.AudioDir = strings.TrimSpace(s.config.AudioDir)
 	if err := setString("workspace", &s.config.Workspace, false); err != nil {
 		return err
 	}

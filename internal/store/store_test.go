@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -245,5 +246,72 @@ func TestFingerprintCacheInvalidatesOnChange(t *testing.T) {
 	}
 	if h3 == h1 {
 		t.Error("cache served a stale fingerprint after the file changed")
+	}
+}
+
+// TestAudioRootFollowsTheOutputFolder pins the three rules the audio pages
+// lean on: an unset AudioDir means the output folder, a set one means itself,
+// and clearing it again means the output folder as it is then — not as it was
+// when the setting was cleared.
+func TestAudioRootFollowsTheOutputFolder(t *testing.T) {
+	cfg := Config{Output: filepath.Join("home", "ncm-output")}
+	if got := cfg.AudioRoot(); got != cfg.Output {
+		t.Errorf("AudioRoot with no AudioDir = %q, want the output folder %q", got, cfg.Output)
+	}
+
+	cfg.AudioDir = filepath.Join("music", "decrypted")
+	if got := cfg.AudioRoot(); got != cfg.AudioDir {
+		t.Errorf("AudioRoot = %q, want the explicitly set %q", got, cfg.AudioDir)
+	}
+
+	// The point of the empty value: moving the output folder later carries the
+	// audio pages along instead of stranding them on the old one.
+	cfg.AudioDir = ""
+	cfg.Output = filepath.Join("elsewhere", "ncm-output")
+	if got := cfg.AudioRoot(); got != cfg.Output {
+		t.Errorf("AudioRoot after moving the output folder = %q, want %q", got, cfg.Output)
+	}
+}
+
+// TestAudioDirSurvivesTheSettingsFile covers both directions of the patch: the
+// folder is stored and read back, and an explicit empty value clears it, which
+// is how a user returns to following the output folder.
+func TestAudioDirSurvivesTheSettingsFile(t *testing.T) {
+	st, root := openStore(t)
+	audio := filepath.Join(root, "decrypted")
+
+	raw, err := json.Marshal(map[string]string{"audioDir": audio})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Patch(raw); err != nil {
+		t.Fatalf("Patch: %v", err)
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := Open(filepath.Join(root, "cfg"), DefaultConfig(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := again.Config().AudioDir; got != audio {
+		t.Errorf("audioDir after reopen = %q, want %q", got, audio)
+	}
+	if got := again.Config().AudioRoot(); got != audio {
+		t.Errorf("AudioRoot after reopen = %q, want %q", got, audio)
+	}
+
+	// An empty value is a value: it has to be accepted, or the setting could
+	// never be undone.
+	if err := again.Patch([]byte(`{"audioDir":""}`)); err != nil {
+		t.Fatalf("clearing patch: %v", err)
+	}
+	cfg := again.Config()
+	if cfg.AudioDir != "" {
+		t.Errorf("audioDir = %q, want it cleared", cfg.AudioDir)
+	}
+	if got := cfg.AudioRoot(); got != cfg.Output {
+		t.Errorf("AudioRoot after clearing = %q, want the output folder %q", got, cfg.Output)
 	}
 }

@@ -1679,6 +1679,28 @@ dialog.dlg-wide[open]{
           </div>
         </div>
 
+        <!-- Where the audio pages — lyrics, the lyric archive, translation,
+             covers, info — look for files. Kept apart from the scan folder
+             above, which is the .ncm a conversion reads: the decrypted audio
+             usually ends up somewhere else, and an empty value here means the
+             audio is wherever the output folder is. That is also why the box
+             can be cleared: clearing it follows the output folder again. -->
+        <div class="setting">
+          <div class="field">
+            <label for="setAudioDir" data-i18n="settings.audioDir"></label>
+            <div class="row-inline">
+              <input class="input mono" id="setAudioDir" spellcheck="false" autocapitalize="off"
+                     autocorrect="off">
+              <button class="btn" id="setAudioDirBrowse" type="button">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-folder"/></svg>
+                <span data-i18n="common.browse"></span>
+              </button>
+              <button class="btn btn-quiet" id="setAudioDirClear" type="button" data-i18n="settings.audioDirClear"></button>
+            </div>
+            <p class="hint" data-i18n="settings.audioDirHint"></p>
+          </div>
+        </div>
+
         <div class="setting">
           <div class="field">
             <label for="setWork" data-i18n="settings.workspace"></label>
@@ -2087,7 +2109,7 @@ dialog.dlg-wide[open]{
 /* ── State ──────────────────────────────────────────────────────────────── */
 const S = {
   cfg: {
-    dir: "", output: "", workspace: "", workers: 3, lyrics: 2, lang: "",
+    dir: "", output: "", audioDir: "", workspace: "", workers: 3, lyrics: 2, lang: "",
     lrcOutput: "", lrcConflict: 0, aiTarget: "", aiProvider: "", aiModel: "",
     aiTranslated: 0, lyricsSource: 0,
     deleteSource: 0, initialized: false,
@@ -2371,7 +2393,7 @@ function showTab(name, opts) {
     b.setAttribute("aria-selected", String(b.dataset.tab === name));
   });
   if (name === "files" && (!S.browse.entries.length || (opts && opts.reload))) {
-    loadDir(S.browse.path || S.cfg.dir);
+    loadDir(S.browse.path || audioRoot());
   }
   if (name === "convert") syncSourceDir();
   // Both list pages scan on first open rather than at boot: a folder of a few
@@ -2566,6 +2588,7 @@ function rescanAfterMinSize() {
 function syncSettings() {
   $("setDir").value = S.cfg.dir || "";
   $("setOut").value = S.cfg.output || "";
+  $("setAudioDir").value = S.cfg.audioDir || "";
   $("setWork").value = S.cfg.workspace || "";
   renderWorkers();
   renderMinSize();
@@ -2598,9 +2621,19 @@ function syncSourceDir() {
 // thing to want on the lyrics page and a bad default for the file browser.
 function syncDirField(dirId, recursiveId) {
   const el = $(dirId);
-  if (el && document.activeElement !== el) el.value = S.cfg.dir || "";
+  if (el && document.activeElement !== el) el.value = audioRoot();
   const box = $(recursiveId);
   if (box) box.checked = !!loadUI()[recursiveId];
+}
+
+// audioRoot is the folder the audio pages — lyrics, the lyric archive,
+// translation, covers, info — list by default. It is not the scan folder: a
+// conversion reads .ncm from where they were downloaded and writes audio
+// somewhere else, so a page that works on the audio has to follow the audio.
+// An unset audioDir means "wherever the output goes", which is that folder;
+// the scan folder is the last resort for a config that has neither.
+function audioRoot() {
+  return (S.cfg.audioDir || "").trim() || S.cfg.output || S.cfg.dir;
 }
 
 /* ── Source list ────────────────────────────────────────────────────────── */
@@ -3868,7 +3901,7 @@ function lyricFacts(e) {
 }
 
 async function scanLyrics() {
-  const dir = $("lyricDir").value.trim() || S.cfg.dir;
+  const dir = $("lyricDir").value.trim() || audioRoot();
   if (!dir) return;
   const btn = $("lyricScanBtn");
   const label = btn.querySelector("span");
@@ -3883,7 +3916,7 @@ async function scanLyrics() {
     L.items = items;
     L.byPath = new Map(items.map((e) => [e.path, e]));
     L.loaded = true;
-    if (S.cfg.dir !== dir) saveConfig({ dir: dir });
+    if (audioRoot() !== dir) saveConfig({ audioDir: dir });
     // What still needs lyrics is selected; what already has them stays out of
     // the way until it is asked for by hand.
     L.selected = new Set(items.filter((e) => e.writable && !e.hasLyrics).map((e) => e.path));
@@ -4408,7 +4441,7 @@ function lrcNeeded(e) {
 }
 
 async function scanLRC() {
-  const dir = $("lrcDir").value.trim() || S.cfg.dir;
+  const dir = $("lrcDir").value.trim() || audioRoot();
   if (!dir) return;
   const btn = $("lrcScanBtn");
   const label = btn.querySelector("span");
@@ -4421,7 +4454,7 @@ async function scanLRC() {
     R.items = items;
     R.byPath = new Map(items.map((e) => [e.path, e]));
     R.loaded = true;
-    if (S.cfg.dir !== dir) saveConfig({ dir: dir });
+    if (audioRoot() !== dir) saveConfig({ audioDir: dir });
     selectLRCNeeded();
     renderLRC();
     if (!items.length) toast(t("lrc.empty"));
@@ -4784,7 +4817,7 @@ function selectAINeeded() {
 }
 
 async function scanAI() {
-  const dir = $("aiDir").value.trim() || S.cfg.dir;
+  const dir = $("aiDir").value.trim() || audioRoot();
   if (!dir) return;
   const btn = $("aiScanBtn");
   const label = btn.querySelector("span");
@@ -4797,7 +4830,7 @@ async function scanAI() {
     A.items = items;
     A.byPath = new Map(items.map((e) => [e.path, e]));
     A.loaded = true;
-    if (S.cfg.dir !== dir) saveConfig({ dir: dir });
+    if (audioRoot() !== dir) saveConfig({ audioDir: dir });
     A.selected = new Set(items.filter(aiNeeded).map((e) => e.path));
     renderAI();
     if (!items.length) toast(t("ai.empty"));
@@ -5465,7 +5498,7 @@ function infoMatches(e, q) {
 }
 
 async function scanInfo() {
-  const dir = $("infoDir").value.trim() || S.cfg.dir;
+  const dir = $("infoDir").value.trim() || audioRoot();
   if (!dir) return;
   const btn = $("infoScanBtn");
   const label = btn.querySelector("span");
@@ -5477,7 +5510,7 @@ async function scanInfo() {
     INFO.items = await api("/api/audio?dir=" + encodeURIComponent(dir) + "&recursive=" + recursive);
     INFO.loaded = true;
     INFO.open.clear();
-    if (S.cfg.dir !== dir) saveConfig({ dir: dir });
+    if (audioRoot() !== dir) saveConfig({ audioDir: dir });
     renderInfo();
   } catch (err) {
     toast(t("source.scanFailed", { msg: err.message }), "err");
@@ -5611,7 +5644,7 @@ function coverMatches(e, q) {
 }
 
 async function scanCovers() {
-  const dir = $("coverDir").value.trim() || S.cfg.dir;
+  const dir = $("coverDir").value.trim() || audioRoot();
   if (!dir) return;
   const btn = $("coverScanBtn");
   const label = btn.querySelector("span");
@@ -5622,7 +5655,7 @@ async function scanCovers() {
     const recursive = $("coverRecursive").checked ? "1" : "0";
     C.items = await api("/api/audio?dir=" + encodeURIComponent(dir) + "&recursive=" + recursive);
     C.loaded = true;
-    if (S.cfg.dir !== dir) saveConfig({ dir: dir });
+    if (audioRoot() !== dir) saveConfig({ audioDir: dir });
     renderCovers();
   } catch (err) {
     toast(t("source.scanFailed", { msg: err.message }), "err");
@@ -6038,13 +6071,13 @@ $("lyricScanBtn").addEventListener("click", scanLyrics);
 $("lyricDir").addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); scanLyrics(); }
 });
-$("lyricDir").addEventListener("change", () => saveConfig({ dir: $("lyricDir").value.trim() }));
+$("lyricDir").addEventListener("change", () => saveConfig({ audioDir: $("lyricDir").value.trim() }));
 $("lyricBrowse").addEventListener("click", async () => {
-  const p = await chooseDir($("lyricDir").value.trim() || S.cfg.dir);
+  const p = await chooseDir($("lyricDir").value.trim() || audioRoot());
   if (!p) return;
   rememberDir(p);
   $("lyricDir").value = p;
-  saveConfig({ dir: p });
+  saveConfig({ audioDir: p });
   renderDirCards();
   scanLyrics();
 });
@@ -6069,13 +6102,13 @@ $("coverScanBtn").addEventListener("click", scanCovers);
 $("coverDir").addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); scanCovers(); }
 });
-$("coverDir").addEventListener("change", () => saveConfig({ dir: $("coverDir").value.trim() }));
+$("coverDir").addEventListener("change", () => saveConfig({ audioDir: $("coverDir").value.trim() }));
 $("coverBrowse").addEventListener("click", async () => {
-  const p = await chooseDir($("coverDir").value.trim() || S.cfg.dir);
+  const p = await chooseDir($("coverDir").value.trim() || audioRoot());
   if (!p) return;
   rememberDir(p);
   $("coverDir").value = p;
-  saveConfig({ dir: p });
+  saveConfig({ audioDir: p });
   renderDirCards();
   scanCovers();
 });
@@ -6491,6 +6524,20 @@ $("setOutBrowse").addEventListener("click", async () => {
   $("setOut").value = p;
   saveConfig({ output: p });
 });
+$("setAudioDirBrowse").addEventListener("click", async () => {
+  const p = await chooseDir($("setAudioDir").value.trim() || audioRoot());
+  if (!p) return;
+  rememberDir(p);
+  $("setAudioDir").value = p;
+  saveConfig({ audioDir: p });
+});
+// Clearing the box is how a user goes back to following the output folder;
+// an explicit empty value is what says that, so it has to be sent rather than
+// skipped as if there were nothing to save.
+$("setAudioDirClear").addEventListener("click", () => {
+  $("setAudioDir").value = "";
+  saveConfig({ audioDir: "" });
+});
 $("setWorkBrowse").addEventListener("click", async () => {
   const p = await chooseDir($("setWork").value.trim() || S.cfg.workspace);
   if (!p) return;
@@ -6502,6 +6549,7 @@ $("setWorkBrowse").addEventListener("click", async () => {
 /* ── Settings wiring ────────────────────────────────────────────────────── */
 $("setDir").addEventListener("change", () => saveConfig({ dir: $("setDir").value.trim() }));
 $("setOut").addEventListener("change", () => saveConfig({ output: $("setOut").value.trim() }));
+$("setAudioDir").addEventListener("change", () => saveConfig({ audioDir: $("setAudioDir").value.trim() }));
 $("setWorkers").addEventListener("input", () => {
   $("setWorkersVal").textContent = $("setWorkers").value;
 });
@@ -6584,13 +6632,13 @@ $("lrcScanBtn").addEventListener("click", scanLRC);
 $("lrcDir").addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); scanLRC(); }
 });
-$("lrcDir").addEventListener("change", () => saveConfig({ dir: $("lrcDir").value.trim() }));
+$("lrcDir").addEventListener("change", () => saveConfig({ audioDir: $("lrcDir").value.trim() }));
 $("lrcBrowse").addEventListener("click", async () => {
-  const p = await chooseDir($("lrcDir").value.trim() || S.cfg.dir);
+  const p = await chooseDir($("lrcDir").value.trim() || audioRoot());
   if (!p) return;
   rememberDir(p);
   $("lrcDir").value = p;
-  saveConfig({ dir: p });
+  saveConfig({ audioDir: p });
   renderDirCards();
   scanLRC();
 });
@@ -6618,13 +6666,13 @@ $("aiScanBtn").addEventListener("click", scanAI);
 $("aiDir").addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); scanAI(); }
 });
-$("aiDir").addEventListener("change", () => saveConfig({ dir: $("aiDir").value.trim() }));
+$("aiDir").addEventListener("change", () => saveConfig({ audioDir: $("aiDir").value.trim() }));
 $("aiBrowse").addEventListener("click", async () => {
-  const p = await chooseDir($("aiDir").value.trim() || S.cfg.dir);
+  const p = await chooseDir($("aiDir").value.trim() || audioRoot());
   if (!p) return;
   rememberDir(p);
   $("aiDir").value = p;
-  saveConfig({ dir: p });
+  saveConfig({ audioDir: p });
   renderDirCards();
   scanAI();
 });
@@ -6692,13 +6740,13 @@ $("infoScanBtn").addEventListener("click", scanInfo);
 $("infoDir").addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); scanInfo(); }
 });
-$("infoDir").addEventListener("change", () => saveConfig({ dir: $("infoDir").value.trim() }));
+$("infoDir").addEventListener("change", () => saveConfig({ audioDir: $("infoDir").value.trim() }));
 $("infoBrowse").addEventListener("click", async () => {
-  const p = await chooseDir($("infoDir").value.trim() || S.cfg.dir);
+  const p = await chooseDir($("infoDir").value.trim() || audioRoot());
   if (!p) return;
   rememberDir(p);
   $("infoDir").value = p;
-  saveConfig({ dir: p });
+  saveConfig({ audioDir: p });
   renderDirCards();
   scanInfo();
 });

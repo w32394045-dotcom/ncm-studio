@@ -104,7 +104,10 @@ type audioEntry struct {
 func (s *Server) handleAudio(w http.ResponseWriter, r *http.Request) {
 	dir := r.URL.Query().Get("dir")
 	if dir == "" {
-		dir = s.store.Config().Dir
+		// The audio pages look where decryption put the audio, not where the
+		// .ncm files are scanned from; those are two different folders. See
+		// store.Config.AudioRoot.
+		dir = s.store.Config().AudioRoot()
 	}
 	paths, err := scanAudio(dir, r.URL.Query().Get("recursive") == "1")
 	if err != nil {
