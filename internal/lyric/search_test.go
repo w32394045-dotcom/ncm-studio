@@ -484,3 +484,98 @@ func TestSearchPoolStopsOnASearchRefusal(t *testing.T) {
 		t.Errorf("asked %q, want the refusal to stop the second form", got)
 	}
 }
+
+// routedStub answers per endpoint host, which is what the fallback needs: the
+// two search calls are different URLs and the point of the test is which one
+// was asked and which one answered.
+type routedStub struct {
+	bodies map[string]string
+
+	mu   sync.Mutex
+	hits map[string]int
+}
+
+func (r *routedStub) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.mu.Lock()
+	if r.hits == nil {
+		r.hits = map[string]int{}
+	}
+	r.hits[req.URL.Host]++
+	body := r.bodies[req.URL.Host]
+	r.mu.Unlock()
+
+	if body == "" {
+		body = `{"code":200,"result":{"songs":[]}}`
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    req,
+	}, nil
+}
+
+func (r *routedStub) asked(host string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.hits[host]
+}
+
+func routedSearchClient(t *testing.T, stub *routedStub) *Client {
+	t.Helper()
+	c := NewClient(t.TempDir())
+	c.HTTP = &http.Client{Transport: stub}
+	c.MinInterval = 0
+	c.SearchMinInterval = 0
+	c.SearchEndpoint = "http://web.test/api/search/get/web"
+	c.SearchFallbackEndpoint = "http://older.test/api/search/get"
+	return c
+}
+
+// TestSearchFallsBackWhenTheWebEndpointSendsTheEncryptedForm is the case a
+// proxied connection hits: the web search endpoint answers
+// {"result":"<hex>","abroad":true} instead of a song list, which the program
+// cannot decode. The older endpoint answers plainly for the same keyword, so the
+// search still succeeds rather than being reported as unavailable.
+func TestSearchFallsBackWhenTheWebEndpointSendsTheEncryptedForm(t *testing.T) {
+	stub := &routedStub{bodies: map[string]string{
+		"web.test":   `{"result":"0af3c1d2e5f60718","abroad":true,"code":200}`,
+		"older.test": searchBody,
+	}}
+	c := routedSearchClient(t, stub)
+
+	cands, err := c.Search(context.Background(), "ひめごと", 10)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(cands) != 2 {
+		t.Fatalf("got %d candidates, want the two with an id", len(cands))
+	}
+	if cands[0].MusicID != 2008993850 {
+		t.Errorf("first candidate = %d, want the older endpoint's list", cands[0].MusicID)
+	}
+	if got := stub.asked("web.test"); got != 1 {
+		t.Errorf("web endpoint asked %d times, want 1", got)
+	}
+	if got := stub.asked("older.test"); got != 1 {
+		t.Errorf("fallback endpoint asked %d times, want 1", got)
+	}
+}
+
+// TestSearchDoesNotFallBackOnARefusal pins the other half: a rate limit is a
+// decision about this client, and asking a different path on the same server
+// would only spend another request into it.
+func TestSearchDoesNotFallBackOnARefusal(t *testing.T) {
+	stub := &routedStub{bodies: map[string]string{
+		"web.test":   `{"code":405,"msg":"操作频繁，请稍候再试"}`,
+		"older.test": searchBody,
+	}}
+	c := routedSearchClient(t, stub)
+
+	if _, err := c.Search(context.Background(), "ひめごと", 10); !errors.Is(err, ErrSearchUnavailable) {
+		t.Fatalf("err = %v, want ErrSearchUnavailable", err)
+	}
+	if got := stub.asked("older.test"); got != 0 {
+		t.Errorf("fallback endpoint asked %d times, want the refusal to stop it", got)
+	}
+}

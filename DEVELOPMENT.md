@@ -73,6 +73,12 @@ node tools/check-static.cjs
   这条"能确认才写"是 lyrics / 封面补全 / 封面搜索三个入口共用的线。
 - 那次搜索的候选池由 `lyric.SearchPool` 提供，补歌词（`backfill`）和解密（`pipeline`）
   都调它：两处各写一份，就会有两套去重和"第一个查询有结果就不再问第二个"的规则。
+- **搜索接口有两个，不能只认一个。** 网页版 `/api/search/get/web` 在代理/境外出口下会回
+  `{"result":"<十六进制>","abroad":true}`（加密成一段读不懂的字符串），于是所有按名称搜索
+  都变成 "search is unavailable"。`doSearch` 只在「回包不是歌曲列表」时才改用旧接口
+  `/api/search/get`（同关键词、同字段、明文）；真正的限流（`code: 405`）和登录墙**不换**
+  接口——那是对这个客户端的决定，换路径只是把同一个拒绝再问一遍。加新的搜索源时照这个
+  判定来，别把两种失败混成一个。
 - 测试里要造 `.ncm` 容器（本程序只读不写）时，看 `internal/pipeline/ncm_fixture_test.go`：
   它按真实格式写容器（同样的固定密钥与"弱化 RC4"），再用真实 `ncm.Open` 读回来，
   所以测的是真链路而不是桩。

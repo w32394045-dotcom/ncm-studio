@@ -82,8 +82,13 @@ type Client struct {
 	// keeping it addressable means a change to it, or a test standing in for
 	// it, does not touch the lyric path.
 	SearchEndpoint string
-	CacheDir       string
-	UserAgent      string
+	// SearchFallbackEndpoint is asked when SearchEndpoint answers with a result
+	// this program cannot read. The web call has an encrypted "abroad" form
+	// that a proxied connection triggers; the older call answers plainly for
+	// the same keyword. Empty disables the second attempt.
+	SearchFallbackEndpoint string
+	CacheDir               string
+	UserAgent              string
 	// MinInterval is the floor between two outbound requests.
 	MinInterval time.Duration
 	// SearchMinInterval is a longer floor for searches alone.
@@ -134,15 +139,16 @@ type Client struct {
 // NewClient returns a client caching under cacheDir.
 func NewClient(cacheDir string) *Client {
 	return &Client{
-		HTTP:              &http.Client{Timeout: requestTimeout},
-		Endpoint:          defaultEndpoint,
-		SearchEndpoint:    defaultSearchEndpoint,
-		CacheDir:          cacheDir,
-		UserAgent:         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-		MinInterval:       defaultMinInterval,
-		SearchMinInterval: defaultSearchMinInterval,
-		SearchCooldown:    defaultSearchCooldown,
-		MaxSearchCooldown: defaultMaxSearchCooldown,
+		HTTP:                   &http.Client{Timeout: requestTimeout},
+		Endpoint:               defaultEndpoint,
+		SearchEndpoint:         defaultSearchEndpoint,
+		SearchFallbackEndpoint: fallbackSearchEndpoint,
+		CacheDir:               cacheDir,
+		UserAgent:              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+		MinInterval:            defaultMinInterval,
+		SearchMinInterval:      defaultSearchMinInterval,
+		SearchCooldown:         defaultSearchCooldown,
+		MaxSearchCooldown:      defaultMaxSearchCooldown,
 	}
 }
 

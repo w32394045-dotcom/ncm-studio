@@ -23,6 +23,18 @@ import (
 // this file rather than a rewrite of everything that matches tracks.
 const defaultSearchEndpoint = "https://music.163.com/api/search/get/web"
 
+// fallbackSearchEndpoint is the older search call, asked only when the web one
+// answers with something other than a song list.
+//
+// The web endpoint has a second, unreadable form: for a client it believes is
+// outside mainland China it returns `{"result":"<hex>","abroad":true}`, an
+// encrypted payload that only the page's own code can decrypt. A proxied
+// connection is exactly what that looks like, which makes the symptom "search
+// always fails" for reasons that have nothing to do with this program. The
+// older endpoint keeps answering plainly for the same keyword and the same
+// fields, so it is tried before the search is called unavailable.
+const fallbackSearchEndpoint = "https://music.163.com/api/search/get"
+
 // searchCacheTTL is how long a keyword's results are reused. Song ids are
 // stable, so the only thing that ages out is a track being added to the
 // catalogue under a keyword somebody already searched.
@@ -83,22 +95,37 @@ func (c Candidate) Duration() time.Duration {
 	return time.Duration(c.DurationMS) * time.Millisecond
 }
 
-type searchResponse struct {
-	Code   int `json:"code"`
-	Result struct {
-		SongCount int `json:"songCount"`
-		Songs     []struct {
-			ID      int64  `json:"id"`
-			Name    string `json:"name"`
-			Artists []struct {
-				Name string `json:"name"`
-			} `json:"artists"`
-			Album struct {
-				Name string `json:"name"`
-			} `json:"album"`
-			Duration int64 `json:"duration"`
-		} `json:"songs"`
-	} `json:"result"`
+// errSearchPayload reports a response that was valid JSON but whose result is
+// not a song list. It is the one search failure a second endpoint can fix, so it
+// is kept distinct from a refusal: see the comment on searchRefusal for why the
+// other kinds are not worth asking a different path about.
+var errSearchPayload = errors.New("search result is not a song list")
+
+// searchEnvelope is the outer shape both search endpoints answer with. The
+// result is kept raw because they do not agree on it: one sends an object
+// holding the song list, the other a hex string only the web page can decode.
+type searchEnvelope struct {
+	Code   int             `json:"code"`
+	Result json.RawMessage `json:"result"`
+	// Abroad is set on the encrypted form, which is worth naming in the error:
+	// it explains why a connection that reaches the site fine cannot search.
+	Abroad bool `json:"abroad"`
+}
+
+// searchList is the result object itself, in the shape both endpoints use when
+// they answer plainly.
+type searchList struct {
+	Songs []struct {
+		ID      int64  `json:"id"`
+		Name    string `json:"name"`
+		Artists []struct {
+			Name string `json:"name"`
+		} `json:"artists"`
+		Album struct {
+			Name string `json:"name"`
+		} `json:"album"`
+		Duration int64 `json:"duration"`
+	} `json:"songs"`
 }
 
 // Search looks up songs by keyword.
@@ -274,10 +301,6 @@ func (c *Client) searchBlocked() (time.Duration, bool) {
 }
 
 func (c *Client) doSearch(ctx context.Context, keyword string, limit int) ([]Candidate, error) {
-	if err := c.pace(ctx, c.SearchMinInterval); err != nil {
-		return nil, err
-	}
-
 	q := url.Values{}
 	q.Set("s", keyword)
 	q.Set("type", "1") // songs
@@ -288,6 +311,29 @@ func (c *Client) doSearch(ctx context.Context, keyword string, limit int) ([]Can
 	if endpoint == "" {
 		endpoint = defaultSearchEndpoint
 	}
+	cands, err := c.searchAt(ctx, endpoint, q)
+	if err == nil {
+		return cands, nil
+	}
+	// Only a result this program cannot read is worth a second endpoint. A rate
+	// limit or a login wall is a decision about this client, and asking the same
+	// server on another path would just spend another request into it.
+	if !errors.Is(err, errSearchPayload) {
+		return nil, err
+	}
+	fallback := c.SearchFallbackEndpoint
+	if fallback == "" || fallback == endpoint {
+		return nil, err
+	}
+	return c.searchAt(ctx, fallback, q)
+}
+
+// searchAt asks one search endpoint and reads its answer.
+func (c *Client) searchAt(ctx context.Context, endpoint string, q url.Values) ([]Candidate, error) {
+	if err := c.pace(ctx, c.SearchMinInterval); err != nil {
+		return nil, err
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+q.Encode(), nil)
 	if err != nil {
 		return nil, err
@@ -320,23 +366,34 @@ func (c *Client) doSearch(ctx context.Context, keyword string, limit int) ([]Can
 		return nil, err
 	}
 
-	var api searchResponse
-	if err := json.Unmarshal(body, &api); err != nil {
+	var env searchEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {
 		// A login wall or a captcha is HTML, not JSON, and an API that has
 		// moved answers with something else entirely. Both mean the same thing
 		// to a caller, and neither is "no results" — but repeating the request
 		// will not change either one.
 		return nil, refuse(false, "not a song list: %v", err)
 	}
-	if api.Code != 0 && api.Code != 200 {
+	if env.Code != 0 && env.Code != 200 {
 		// An error in the endpoint's own protocol. Measured on this device:
 		// 405 and 406 arrive after a handful of searches, refusing even a
 		// repeat of a request that just succeeded, and clear in minutes.
-		return nil, refuse(true, "api code %d", api.Code)
+		return nil, refuse(true, "api code %d", env.Code)
+	}
+	// A result that is not an object is the encrypted "abroad" form. It is a
+	// payload problem rather than a refusal, which is what makes trying the
+	// other endpoint the right answer.
+	if len(env.Result) == 0 || env.Result[0] != '{' {
+		return nil, fmt.Errorf("%w (code %d, abroad=%v)", errSearchPayload, env.Code, env.Abroad)
 	}
 
-	out := make([]Candidate, 0, len(api.Result.Songs))
-	for _, s := range api.Result.Songs {
+	var list searchList
+	if err := json.Unmarshal(env.Result, &list); err != nil {
+		return nil, fmt.Errorf("%w: %v", errSearchPayload, err)
+	}
+
+	out := make([]Candidate, 0, len(list.Songs))
+	for _, s := range list.Songs {
 		if s.ID == 0 {
 			continue
 		}
