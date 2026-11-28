@@ -123,6 +123,24 @@ func (a AITranslated) Valid() bool {
 // file anyway would take that choice back.
 func (a AITranslated) Redoes() bool { return a == AITranslatedRedo }
 
+// AIStyle is how a translation renders the source: freely, or word for word.
+type AIStyle int
+
+const (
+	// AIStyleMeaning translates the meaning and the feeling, so the result
+	// reads like a lyric written in the target language. It is the zero value
+	// because it is the translation a listener wants.
+	AIStyleMeaning AIStyle = iota
+	// AIStyleLiteral follows the source word for word. It reads awkwardly by
+	// design: it is for checking a line against the original, not for singing.
+	AIStyleLiteral
+)
+
+// Valid reports whether a style is one this build knows. Settings arrive from
+// the web API as plain integers, so a value from another version of the page
+// has to be caught before it reaches a prompt.
+func (a AIStyle) Valid() bool { return a >= AIStyleMeaning && a <= AIStyleLiteral }
+
 // Config is the subset of settings the web UI can change. Address and port
 // stay on the command line, since changing them would need a restart anyway.
 //
@@ -180,6 +198,10 @@ type Config struct {
 	// vendor's default, or "off", "low", "high" or "max". Only a provider that
 	// takes thinking reads it.
 	AIThinking string `json:"aiThinking,omitempty"`
+	// AIStyle is what the next translation aims at: 0 translates the meaning
+	// and the feeling (the default), 1 follows the source word for word. It
+	// picks one of two prompts; see ai.Style.
+	AIStyle AIStyle `json:"aiStyle"`
 
 	// DeleteSource is what happens to a .ncm after its audio has been written
 	// out. See DeleteAfter.
@@ -541,6 +563,18 @@ func (s *Store) Patch(raw []byte) error {
 		}
 		if v.Valid() {
 			s.config.AITranslated = v
+		}
+	}
+	if raw, ok := fields["aiStyle"]; ok {
+		var v AIStyle
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return fmt.Errorf("aiStyle: %w", err)
+		}
+		// A value from another version of the page is dropped rather than
+		// stored: a style nothing implements would silently translate with
+		// whichever prompt the code happens to fall back to.
+		if v.Valid() {
+			s.config.AIStyle = v
 		}
 	}
 	return s.saveLocked()

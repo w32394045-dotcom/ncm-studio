@@ -257,45 +257,87 @@ func TestReplyShapes(t *testing.T) {
 	}
 }
 
-// The translation is meant to read as a lyric in the target language, not as a
-// word-for-word gloss, so the prompt has to ask for meaning. This test pins
-// that ask together with the hard constraints around it: strengthening the
-// wording must not quietly drop the line count, the JSON shape or the ban on
-// timestamps and commentary.
+// The two styles exist because the two jobs want opposite things, and each
+// prompt has to say so. Both are also pinned to the hard constraints that make
+// a reply alignable: a stronger wording must never quietly drop the line count,
+// the JSON shape or the ban on timestamps and commentary.
 func TestPromptAsksForMeaningNotLiteral(t *testing.T) {
-	system, user, err := buildPrompt([]string{"きみのこえ", "ひめごと"}, "简体中文")
+	lines := []string{"きみのこえ", "ひめごと"}
+
+	meaning, user, err := buildPrompt(lines, "简体中文", StyleMeaning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	literal, _, err := buildPrompt(lines, "简体中文", StyleLiteral)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	// 1. The meaning prompt asks for the sense, not a gloss.
 	for _, want := range []string{
 		"Translate the meaning",
 		"not like a gloss of the source",
 		"never word for word",
 		"idioms",
 	} {
-		if !strings.Contains(system, want) {
-			t.Errorf("the prompt no longer asks for meaning over literalism: missing %q", want)
+		if !strings.Contains(meaning, want) {
+			t.Errorf("the meaning prompt no longer asks for meaning over literalism: missing %q", want)
 		}
 	}
 
+	// 2. The literal prompt asks for the source's words and order, and warns
+	// that the result is meant to be awkward.
 	for _, want := range []string{
+		"word for word",
+		"word order",
+		"Do not paraphrase",
+		"may read awkwardly",
+	} {
+		if !strings.Contains(literal, want) {
+			t.Errorf("the literal prompt does not ask for a word-for-word translation: missing %q", want)
+		}
+	}
+
+	// 3. Neither style may lose the constraints that keep the answer placeable.
+	hard := []string{
 		"You reply with JSON and nothing else",
 		`{"lines": ["...", "..."]}`,
 		"exactly as many entries as the input",
 		"same order",
 		"Never merge, split, drop, reorder or renumber lines",
 		"Do not add timestamps",
-		"Do not write a literal gloss",
 		"Do not wrap the JSON in a code fence",
-	} {
-		if !strings.Contains(system, want) {
-			t.Errorf("a hard constraint was dropped from the prompt: missing %q", want)
+	}
+	for _, c := range []struct {
+		style  string
+		system string
+	}{{"meaning", meaning}, {"literal", literal}} {
+		for _, want := range hard {
+			if !strings.Contains(c.system, want) {
+				t.Errorf("the %s prompt dropped a hard constraint: missing %q", c.style, want)
+			}
 		}
 	}
 
 	if !strings.Contains(user, "简体中文") || !strings.Contains(user, "きみのこえ") {
 		t.Errorf("the user message lost the target language or the lines: %q", user)
+	}
+}
+
+// A style this build does not know is the meaning prompt, not an error: a
+// setting from another version of the page must not fail every translation.
+func TestUnknownStyleFallsBackToMeaning(t *testing.T) {
+	lines := []string{"きみのこえ", "ひめごと"}
+	want, _, err := buildPrompt(lines, "English", StyleMeaning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := buildPrompt(lines, "English", Style(99))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Errorf("an unknown style did not fall back to the meaning prompt:\n%s", got)
 	}
 }
 

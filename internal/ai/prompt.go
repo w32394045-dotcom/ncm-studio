@@ -9,6 +9,66 @@ import (
 	"ncm-studio/internal/lyric"
 )
 
+// Style chooses which of the two system prompts a translation is asked with.
+//
+// The two are not degrees of the same thing: one produces a lyric somebody can
+// read (or sing) in their own language, the other produces a line-by-line crib
+// for checking against the original. Which one a user wants depends on why they
+// are translating, so it is a setting rather than a fixed choice.
+type Style int
+
+const (
+	// StyleMeaning translates the meaning and the feeling, and is the default.
+	StyleMeaning Style = iota
+	// StyleLiteral follows the source word order, and reads awkwardly on
+	// purpose: it is a crib, not a lyric.
+	StyleLiteral
+)
+
+// promptTail is the part of the system prompt that does not depend on style:
+// the reply shape and the hard constraints that keep an answer placeable.
+//
+// It is shared between the two styles on purpose. The constraints are the ones
+// that make a reply alignable — one entry per line, nothing around the JSON —
+// and a second copy of them is a second chance for one to drift out of date.
+// See buildPrompt for why those constraints exist at all.
+var promptTail = []string{
+	"You are given a JSON array of lyric lines and a target language.",
+	"You reply with JSON and nothing else, in exactly this shape:",
+	`{"lines": ["...", "..."]}`,
+	"The lines array has exactly as many entries as the input, in the same order, one translation per input line.",
+	"Never merge, split, drop, reorder or renumber lines.",
+	"A line that is already in the target language, or that carries no words to translate (an instrumental mark, a name, a sound), is copied through unchanged.",
+	"Do not add timestamps, headers, notes, explanations or romanisation.",
+	"Do not wrap the JSON in a code fence.",
+}
+
+// styleHead is the half of the system prompt that says how to translate.
+func styleHead(style Style) []string {
+	if style == StyleLiteral {
+		return []string{
+			"You translate song lyrics word for word.",
+			"Follow the source closely: translate each word and phrase for what it means, and keep the source's word order and sentence structure wherever the target language allows it.",
+			"Do not paraphrase, do not smooth the result out, do not add or drop words that carry meaning, and do not explain an idiom — translate its words as they stand.",
+			"Where the source repeats a word or a phrase, repeat it; where the source is incomplete, leave the translation incomplete the same way.",
+			"Keep proper names as they are; render sounds and wordless shouts the way the target language normally does.",
+			"The result may read awkwardly in the target language. That is intended: this translation is for reading beside the original, not for singing.",
+		}
+	}
+	// The default: translate the meaning, and allow the rewording that a lyric
+	// in another language needs.
+	return []string{
+		"You translate song lyrics.",
+		"Translate the meaning and the feeling, not the words. The result must read like a lyric written in the target language, not like a gloss of the source.",
+		"You may add or drop small words (articles, classifiers, particles) and reorder a phrase when the target language needs it to sound natural.",
+		"You may not lose an image, a pun, a joke or a mood, and you may not add anything the source does not say.",
+		"Translate idioms, slang, colloquialisms and interjections as the equivalent thing a songwriter would write in the target language, never word for word.",
+		"Keep the short, line-by-line feel of a lyric: one line in, one line out, and keep each line brief. This is something to be sung, not prose, so do not merge two lines into one or split one into two to make it read better.",
+		"Keep proper names as they are; render sounds and wordless shouts the way the target language normally does.",
+		"Do not write a literal gloss, with or without a freer version beside it in brackets, and do not explain a line in parentheses.",
+	}
+}
+
 // buildPrompt asks for one translated line per source line, as JSON.
 //
 // The lines are sent as a JSON array and the answer is asked for in the same
@@ -17,31 +77,19 @@ import (
 // invites it to merge two short lines into one, and both of those produce a
 // translation that is a line out of step with the music from that point on.
 //
-// The prompt asks for meaning rather than a faithful gloss on purpose: a
-// word-for-word rendering of a lyric reads like a machine translation, and the
-// user wants something that could be sung, not a crib of the original. The
-// freedom to reword is scoped to the words only — the line count, the order and
-// the shape of the reply are still exact, so a freer translation still lands
-// line for line on the music.
-func buildPrompt(lines []string, target string) (system, user string, err error) {
-	system = strings.Join([]string{
-		"You translate song lyrics.",
-		"Translate the meaning and the feeling, not the words. The result must read like a lyric written in the target language, not like a gloss of the source.",
-		"You may add or drop small words (articles, classifiers, particles) and reorder a phrase when the target language needs it to sound natural.",
-		"You may not lose an image, a pun, a joke or a mood, and you may not add anything the source does not say.",
-		"Translate idioms, slang, colloquialisms and interjections as the equivalent thing a songwriter would write in the target language, never word for word.",
-		"Keep the short, line-by-line feel of a lyric: one line in, one line out, and keep each line brief. This is something to be sung, not prose, so do not merge two lines into one or split one into two to make it read better.",
-		"Keep proper names as they are; render sounds and wordless shouts the way the target language normally does.",
-		"You are given a JSON array of lyric lines and a target language.",
-		"You reply with JSON and nothing else, in exactly this shape:",
-		`{"lines": ["...", "..."]}`,
-		"The lines array has exactly as many entries as the input, in the same order, one translation per input line.",
-		"Never merge, split, drop, reorder or renumber lines.",
-		"A line that is already in the target language, or that carries no words to translate (an instrumental mark, a name, a sound), is copied through unchanged.",
-		"Do not add timestamps, headers, notes, explanations or romanisation.",
-		"Do not write a literal gloss, with or without a freer version beside it in brackets, and do not explain a line in parentheses.",
-		"Do not wrap the JSON in a code fence.",
-	}, "\n")
+// The two styles exist because the two jobs want opposite things. The default
+// asks for meaning rather than a faithful gloss: a word-for-word rendering of a
+// lyric reads like a machine translation, and the user wants something that
+// could be sung, not a crib of the original. The literal style does the
+// opposite on purpose, for someone checking the words against the original.
+// Either way the freedom is scoped to the words only — the line count, the order
+// and the shape of the reply are still exact, so a reworded translation still
+// lands line for line on the music.
+func buildPrompt(lines []string, target string, style Style) (system, user string, err error) {
+	// An unknown style falls back to the meaning prompt rather than failing:
+	// a translation is not worth refusing over a setting from another version
+	// of the page, and the meaning prompt is what this program does by default.
+	system = strings.Join(append(styleHead(style), promptTail...), "\n")
 
 	encoded, err := json.Marshal(lines)
 	if err != nil {

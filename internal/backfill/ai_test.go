@@ -395,3 +395,37 @@ func TestAIReasoningNeverReachesTheFile(t *testing.T) {
 		t.Errorf("translation = %q", info.Lyrics.Translation)
 	}
 }
+
+// The style setting has to reach the prompt, because the prompt is the only
+// thing it can change. The translator records every message it was sent, so the
+// system prompt is right there in `asked`; what this pins is that switching the
+// setting switches which one, and that the default is the meaning prompt.
+func TestAIStyleChoosesThePrompt(t *testing.T) {
+	h := newAIHarness(t, store.LyricsEmbed, "English", "openai")
+	h.withTranslator(t, `{"choices":[{"message":{"content":"{\"lines\":[\"Your voice\",\"A secret\"]}"}}]}`)
+	path := h.write(t, "song.flac", &tag.Tags{Title: "T", Lyrics: originalLRC, LyricsOriginal: originalLRC})
+
+	h.run(t, &job.Item{ID: path, Path: path, Force: true})
+	asked := strings.Join(h.tr.asked, "\n")
+	if !strings.Contains(asked, "Translate the meaning") {
+		t.Errorf("the default batch did not ask for a meaning-led translation:\n%s", asked)
+	}
+	if strings.Contains(asked, "You translate song lyrics word for word") {
+		t.Errorf("the default batch carried the literal prompt:\n%s", asked)
+	}
+
+	// Switch the standing setting and translate the same file again; a file
+	// that now carries a translation needs the force a re-run implies.
+	if err := h.store.Update(func(c *store.Config) { c.AIStyle = store.AIStyleLiteral }); err != nil {
+		t.Fatal(err)
+	}
+	h.tr.asked = nil
+	h.run(t, &job.Item{ID: path, Path: path, Force: true})
+	asked = strings.Join(h.tr.asked, "\n")
+	if !strings.Contains(asked, "You translate song lyrics word for word") {
+		t.Errorf("the literal setting did not reach the prompt:\n%s", asked)
+	}
+	if strings.Contains(asked, "Translate the meaning") {
+		t.Errorf("the literal batch still carried the meaning prompt:\n%s", asked)
+	}
+}

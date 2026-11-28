@@ -1437,6 +1437,31 @@ dialog.dlg-wide[open]{
           </div>
         </div>
 
+        <!-- Two prompts for two jobs: one translation to read as a lyric in the
+             target language, one to check line by line against the original.
+             The default is the first, because that is what a listener wants. -->
+        <div class="setting">
+          <div class="field">
+            <span style="font-size:14px;font-weight:600" data-i18n="ai.style"></span>
+            <div class="choice" role="radiogroup" id="aiStyleChoice">
+              <label class="opt">
+                <input type="radio" name="aiStyle" value="0">
+                <span class="opt-text">
+                  <span class="opt-title" data-i18n="ai.styleMeaning"></span>
+                  <span class="opt-desc" data-i18n="ai.styleMeaningHint"></span>
+                </span>
+              </label>
+              <label class="opt">
+                <input type="radio" name="aiStyle" value="1">
+                <span class="opt-text">
+                  <span class="opt-title" data-i18n="ai.styleLiteral"></span>
+                  <span class="opt-desc" data-i18n="ai.styleLiteralHint"></span>
+                </span>
+              </label>
+            </div>
+          </div>
+        </div>
+
         <!-- Thinking effort exists on one vendor only, and only for the models
              that take it, so the row is built from what the provider reports. -->
         <div class="setting" id="aiThinkingWrap" hidden>
@@ -5227,8 +5252,20 @@ function renderAISettings() {
   }
 
   renderAIThinking();
+  renderAIStyle();
   renderAIKeyHint();
   updateAIBar();
+}
+
+// renderAIStyle echoes the stored style onto the two radios. It is drawn from
+// the settings view rather than from the radio's own state so that a reload,
+// another tab or a refused patch all leave the page showing what will actually
+// be sent.
+function renderAIStyle() {
+  const style = String((A.view && A.view.style) || 0);
+  document.querySelectorAll('input[name="aiStyle"]').forEach((r) => {
+    r.checked = r.value === style;
+  });
 }
 
 // fillAIModels fills the model dropdown: the vendor's own models first, then
@@ -6725,6 +6762,17 @@ $("aiFetchModels").addEventListener("click", fetchAIModels);
 $("aiThinking").addEventListener("change", () => {
   if (A.view) A.view.thinking = $("aiThinking").value;
   saveConfig({ aiThinking: $("aiThinking").value });
+});
+// The style picks one of two prompts, so it is saved the moment a radio moves:
+// the next batch must not be a surprise. The bar is refreshed because the page
+// shows the choice as part of what a run will send.
+document.querySelectorAll('input[name="aiStyle"]').forEach((r) => {
+  r.addEventListener("change", () => {
+    if (!r.checked) return;
+    if (A.view) A.view.style = Number(r.value);
+    saveConfig({ aiStyle: Number(r.value) });
+    updateAIBar();
+  });
 });
 $("aiTarget").addEventListener("input", updateAIBar);
 $("aiTarget").addEventListener("change", () => saveConfig({ aiTarget: $("aiTarget").value.trim() }));

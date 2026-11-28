@@ -134,6 +134,9 @@ type aiSettingsView struct {
 	// Configured is false when a batch would refuse to start, which is what
 	// the page shows a first-run hint for.
 	Configured bool `json:"configured"`
+	// Style is how the next batch renders the source: 0 meaning (the default),
+	// 1 word for word. It picks one of the two prompts; see store.AIStyle.
+	Style int `json:"style"`
 }
 
 // aiTargets are the languages offered by name.
@@ -165,6 +168,7 @@ func (s *Server) aiSettings() aiSettingsView {
 		ThinkingLevels: ai.ThinkingLevels,
 		LastModel:      cfg.AIModels,
 		Known:          cfg.AIModelList,
+		Style:          int(cfg.AIStyle),
 	}
 	for _, p := range ai.Providers() {
 		view.Providers = append(view.Providers, aiProviderView{

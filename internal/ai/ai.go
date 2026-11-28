@@ -192,6 +192,10 @@ type Options struct {
 	// Only a provider with Thinking set reads it; for the others the request
 	// says nothing, because they reject parameters they do not know.
 	Thinking string
+	// Style picks the prompt: StyleMeaning translates the meaning and the
+	// feeling, StyleLiteral follows the source word for word. Any other value
+	// is treated as StyleMeaning rather than refused; see buildPrompt.
+	Style Style
 	// HTTP is the client to use. Nil means a client with Timeout.
 	HTTP *http.Client
 	// Timeout bounds one request. Zero means five minutes: a long song is a
@@ -266,7 +270,7 @@ func (c *Client) Translate(ctx context.Context, doc string) (Result, error) {
 	for i, l := range lines {
 		texts[i] = l.Text
 	}
-	system, user, err := buildPrompt(texts, target)
+	system, user, err := buildPrompt(texts, target, c.opts.Style)
 	if err != nil {
 		return Result{}, err
 	}

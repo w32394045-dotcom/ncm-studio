@@ -315,3 +315,51 @@ func TestAudioDirSurvivesTheSettingsFile(t *testing.T) {
 		t.Errorf("AudioRoot after clearing = %q, want the output folder %q", got, cfg.Output)
 	}
 }
+
+// TestAIStyleSurvivesTheSettingsFile pins the translation style in both
+// directions: the default is the meaning prompt, a chosen style is stored and
+// read back, and a value this build does not know is dropped rather than
+// written — a stored style no prompt implements would silently translate with
+// whichever one the code happens to fall back to.
+func TestAIStyleSurvivesTheSettingsFile(t *testing.T) {
+	st, root := openStore(t)
+
+	if got := st.Config().AIStyle; got != AIStyleMeaning {
+		t.Errorf("default AIStyle = %v, want meaning", got)
+	}
+
+	if err := st.Patch([]byte(`{"aiStyle":1}`)); err != nil {
+		t.Fatalf("Patch: %v", err)
+	}
+	if got := st.Config().AIStyle; got != AIStyleLiteral {
+		t.Errorf("AIStyle after patch = %v, want literal", got)
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := Open(filepath.Join(root, "cfg"), DefaultConfig(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := again.Config().AIStyle; got != AIStyleLiteral {
+		t.Errorf("AIStyle after reopen = %v, want literal", got)
+	}
+
+	// A value from another version of the page leaves the previous one alone.
+	if err := again.Patch([]byte(`{"aiStyle":7}`)); err != nil {
+		t.Fatalf("out-of-range patch: %v", err)
+	}
+	if got := again.Config().AIStyle; got != AIStyleLiteral {
+		t.Errorf("AIStyle = %v after an unknown value, want the previous one", got)
+	}
+
+	// And back to the default, which is a real write rather than a value that
+	// happens to match the zero one.
+	if err := again.Patch([]byte(`{"aiStyle":0}`)); err != nil {
+		t.Fatalf("meaning patch: %v", err)
+	}
+	if got := again.Config().AIStyle; got != AIStyleMeaning {
+		t.Errorf("AIStyle = %v, want meaning", got)
+	}
+}

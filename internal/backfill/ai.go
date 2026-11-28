@@ -82,6 +82,11 @@ func AIProcessor(opts AIOptions) job.Processor {
 			// nothing, which is why one setting can govern all of them and
 			// survive a provider change.
 			Thinking: cfg.AIThinking,
+			// The two settings are separate enums on purpose: the ai package
+			// does not know about stored settings, so the mapping happens here,
+			// at the one place a request is set up. Anything but the literal
+			// style is the meaning prompt, which is the default.
+			Style: aiStyleFor(cfg.AIStyle),
 		})
 		if err != nil {
 			return job.Result{}, err
@@ -129,6 +134,18 @@ func AIProcessor(opts AIOptions) job.Processor {
 			Reason:   "translated into " + target + " by " + res.Provider + " (" + res.Model + ")",
 		}, nil
 	}
+}
+
+// aiStyleFor maps a stored style onto the one the ai package prompts with.
+//
+// The two enums are deliberately not the same type, so that the ai package
+// depends on nothing that reads the settings file. Anything the store does not
+// recognise — or a value from a newer build — is the meaning prompt.
+func aiStyleFor(s store.AIStyle) ai.Style {
+	if s == store.AIStyleLiteral {
+		return ai.StyleLiteral
+	}
+	return ai.StyleMeaning
 }
 
 // TranslationSource picks the timeline to translate: what the file carries, or

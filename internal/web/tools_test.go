@@ -742,3 +742,44 @@ func TestAIProvidersReportWhichTakeThinking(t *testing.T) {
 		t.Error("no thinking levels were offered")
 	}
 }
+
+// The translation style is a setting the page has to be able to draw and the
+// run has to be able to follow: it is patched through /api/config, reported on
+// the settings view the AI page renders from, and visible in the state the
+// whole UI re-reads. A style the store does not know is dropped, so the last
+// good one survives a stale page.
+func TestAIStyleIsPatchableAndReported(t *testing.T) {
+	ts := newToolsServer(t)
+
+	var view aiSettingsView
+	getJSON(t, ts.URL+"/api/ai/providers", &view)
+	if view.Style != int(store.AIStyleMeaning) {
+		t.Errorf("style = %d, want the meaning default", view.Style)
+	}
+
+	postJSON(t, ts.URL+"/api/config", map[string]any{"aiStyle": int(store.AIStyleLiteral)})
+	if got := ts.store.Config().AIStyle; got != store.AIStyleLiteral {
+		t.Fatalf("AIStyle = %v after the patch, want literal", got)
+	}
+	var state stateResponse
+	getJSON(t, ts.URL+"/api/state", &state)
+	if state.Config.AIStyle != store.AIStyleLiteral {
+		t.Errorf("state aiStyle = %v, want literal", state.Config.AIStyle)
+	}
+	getJSON(t, ts.URL+"/api/ai/providers", &view)
+	if view.Style != int(store.AIStyleLiteral) {
+		t.Errorf("style = %d after choosing word for word, want 1", view.Style)
+	}
+
+	// An out-of-range value is ignored rather than stored.
+	postJSON(t, ts.URL+"/api/config", map[string]any{"aiStyle": 99})
+	if got := ts.store.Config().AIStyle; got != store.AIStyleLiteral {
+		t.Errorf("AIStyle = %v after an unknown value, want the previous one", got)
+	}
+
+	// And switching back to the default is a real patch.
+	postJSON(t, ts.URL+"/api/config", map[string]any{"aiStyle": int(store.AIStyleMeaning)})
+	if got := ts.store.Config().AIStyle; got != store.AIStyleMeaning {
+		t.Errorf("AIStyle = %v, want meaning", got)
+	}
+}
