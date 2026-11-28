@@ -66,6 +66,17 @@ type Result struct {
 	Meta       *ncm.Meta
 	Lyrics     *lyric.Lyrics
 
+	// MusicID is the NetEase song id the lyrics were fetched with. It is not
+	// always the container's own: a file whose metadata block is empty has no
+	// id, and a match settled by a name search is the id that gets recorded and
+	// written into the file. Zero means no song was identified.
+	MusicID int64
+	// DisplayName is the track's name for the record and the info page: the
+	// container's own metadata when it has any, otherwise what the source file
+	// name says. The raw file name is the last resort, and is only used when
+	// even that says nothing.
+	DisplayName string
+
 	// Warnings collects non-fatal problems: a track that decrypted fine but
 	// whose lyrics could not be fetched, say.
 	Warnings []string
@@ -83,6 +94,11 @@ func Process(ctx context.Context, srcPath string, opts Options, report func(Prog
 	defer c.Close()
 
 	res := &Result{Meta: c.Meta}
+	// The name the file was saved under is the only thing a container with an
+	// empty metadata block still says about itself, so it is parsed once and
+	// used both as a tag fallback and as the search query below.
+	pkg := lyric.ParseName(filepath.Base(srcPath))
+	res.DisplayName = displayName(c.Meta, pkg, srcPath)
 
 	head, err := c.Head(headWindowFor(c))
 	if err != nil {
@@ -95,19 +111,37 @@ func Process(ctx context.Context, srcPath string, opts Options, report func(Prog
 
 	// Lyrics are fetched before anything is written, so a slow or failing
 	// request cannot leave a half-written file behind.
-	tags := buildTags(c, res.Format)
-	if opts.Lyrics.WantsLyrics() && opts.Client != nil && c.Meta != nil && c.Meta.MusicID > 0 {
+	tags := buildTags(c, pkg)
+	musicID := tags.MusicID
+	if opts.Lyrics.WantsLyrics() && opts.Client != nil {
 		notify(report, Progress{Stage: "lyrics"})
-		lyr, err := opts.Client.Fetch(ctx, c.Meta.MusicID)
-		switch {
-		case err == nil:
-			res.Lyrics = lyr
-		case errors.Is(err, lyric.ErrNotFound):
-			res.Warnings = append(res.Warnings, "no lyrics available for this track")
-		default:
-			res.Warnings = append(res.Warnings, fmt.Sprintf("lyrics: %v", err))
+		if musicID == 0 {
+			// Without an id there is nothing to fetch, and that is the state a
+			// container with an empty metadata block leaves every file in. The
+			// song is found by searching for its name instead, using the same
+			// matcher the backfill trusts; only a match it is sure of is used,
+			// because a guessed id would write the wrong artist and the wrong
+			// lyrics into a file whose owner cannot see that they are wrong.
+			id, warnings := searchAndFill(ctx, opts.Client, tags, pkg, c, srcPath)
+			musicID = id
+			res.Warnings = append(res.Warnings, warnings...)
+		}
+		if musicID > 0 {
+			lyr, err := opts.Client.Fetch(ctx, musicID)
+			switch {
+			case err == nil:
+				res.Lyrics = lyr
+			case errors.Is(err, lyric.ErrNotFound):
+				res.Warnings = append(res.Warnings, "no lyrics available for this track")
+			default:
+				res.Warnings = append(res.Warnings, fmt.Sprintf("lyrics: %v", err))
+			}
 		}
 	}
+	// The id that was actually used is the one worth recording, whether it came
+	// from the container or from the search: the info page and the cover editor
+	// look the track up by it, and "0" is what made them come up empty.
+	res.MusicID = musicID
 	// The tags carry lyrics only when they are meant to be embedded; the
 	// sidecar-only mode fetches the same lyrics and writes them beside the file
 	// instead, so leaving them on the tag struct would embed them anyway.
@@ -165,7 +199,15 @@ func headWindowFor(c *ncm.Container) int {
 	return headWindow
 }
 
-func buildTags(c *ncm.Container, format string) *tag.Tags {
+// buildTags assembles the tags for the output file.
+//
+// The container's metadata is the better source when it is there, but an empty
+// or undecryptable metadata block is treated by ncm.Open as no metadata at all,
+// and those files are exactly the ones this exists for: their output used to
+// carry nothing but the cover. The file name is the fallback for the two fields
+// it can supply — a player needs a title and an artist before it will show a
+// track — and the album, which no name states, is left empty.
+func buildTags(c *ncm.Container, pkg lyric.Query) *tag.Tags {
 	t := &tag.Tags{
 		Cover:     c.Cover,
 		CoverMIME: c.CoverMIME,
@@ -186,7 +228,90 @@ func buildTags(c *ncm.Container, format string) *tag.Tags {
 		}
 		t.ArtistIDs = ids
 	}
+	// A field the metadata did supply is never overwritten: the container is
+	// the track's own statement of what it is, and the name is a convention.
+	if t.Title == "" {
+		t.Title = pkg.Title
+	}
+	if len(t.Artists) == 0 {
+		t.Artists = pkg.Artists
+	}
 	return t
+}
+
+// displayName is the name a record keeps for the track.
+//
+// The container's own "Artist - Title" is preferred, then the file name parsed
+// into the same shape, then the bare file name. It is deliberately not the
+// search result: what the catalogue calls a track is not what the file is, and
+// the name has to stay the same from one run to the next.
+func displayName(meta *ncm.Meta, pkg lyric.Query, srcPath string) string {
+	if name := meta.DisplayName(); name != "" {
+		return name
+	}
+	title := strings.TrimSpace(pkg.Title)
+	// The separator is the one ParseName reads back, so a record written from a
+	// parsed name parses to itself on the next scan.
+	artists := strings.Join(pkg.Artists, "; ")
+	switch {
+	case artists != "" && title != "":
+		return artists + " - " + title
+	case title != "":
+		return title
+	case artists != "":
+		return artists
+	}
+	return strings.TrimSuffix(filepath.Base(srcPath), filepath.Ext(srcPath))
+}
+
+// searchAndFill finds a song id for a container that carries none, and adds
+// what the match is sure about to the tags.
+//
+// Everything it cannot confirm is left alone and a reason is returned instead:
+// the audio has already been decrypted by the time this runs, and a failed
+// lookup must not fail a conversion whose file is worth having. The tags it
+// does fill are only the empty ones — the same rule the file name fallback
+// follows — because the container's own metadata always wins.
+func searchAndFill(ctx context.Context, client *lyric.Client, tags *tag.Tags, pkg lyric.Query, c *ncm.Container, srcPath string) (int64, []string) {
+	// The tags are the query when they say something, because they already
+	// combine the metadata with the file name; the name alone is the fallback
+	// for a file whose name parsed into nothing.
+	q := lyric.Query{Title: tags.Title, Artists: tags.Artists, Album: tags.Album}
+	if strings.TrimSpace(q.Title) == "" {
+		q = pkg
+	}
+	if strings.TrimSpace(q.Title) == "" {
+		return 0, []string{"no song id, and nothing in the file name to search for"}
+	}
+
+	// A container without metadata has no duration either, so the length check
+	// simply has no evidence to work with — which the scorer treats as neutral
+	// rather than as a mismatch.
+	var duration time.Duration
+	if c.Meta != nil && c.Meta.DurationMS > 0 {
+		duration = time.Duration(c.Meta.DurationMS) * time.Millisecond
+	}
+
+	cands, err := lyric.SearchPool(ctx, client, q)
+	if err != nil {
+		return 0, []string{fmt.Sprintf("no song id; looking it up by name failed: %v", err)}
+	}
+	d := lyric.Decide(q, cands, duration, lyric.LooksInstrumental(filepath.Base(srcPath), tags.Title))
+	if !d.Auto || !d.Found || d.Best.MusicID <= 0 {
+		return 0, []string{fmt.Sprintf("no song id; looked up by name and was not sure: %s", d.Reason)}
+	}
+
+	tags.MusicID = d.Best.MusicID
+	if tags.Title == "" {
+		tags.Title = d.Best.Name
+	}
+	if len(tags.Artists) == 0 {
+		tags.Artists = d.Best.Artists
+	}
+	if tags.Album == "" {
+		tags.Album = d.Best.Album
+	}
+	return d.Best.MusicID, nil
 }
 
 // outputPath picks the destination file name, preferring the track's own

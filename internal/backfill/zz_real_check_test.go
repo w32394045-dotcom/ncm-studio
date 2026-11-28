@@ -141,7 +141,7 @@ func TestRealFileSurvivesALyricsWrite(t *testing.T) {
 		info.Format, info.Length, info.Duration, info.Artists, info.MusicID, info.HasLyrics())
 
 	q := queryFor(info, filepath.Base(src))
-	cands, err := search(ctx, client, q)
+	cands, err := lyric.SearchPool(ctx, client, q)
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}

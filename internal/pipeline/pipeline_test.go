@@ -11,6 +11,7 @@ import (
 
 	"ncm-studio/internal/lyric"
 	"ncm-studio/internal/ncm"
+	"ncm-studio/internal/tag"
 )
 
 const samplePath = "/storage/emulated/0/Download/netease/cloudmusic/Music/Lucenzo Don Omar - Danza Kuduro.ncm"
@@ -282,5 +283,239 @@ func TestProcessFileOnlyLeavesTagsAlone(t *testing.T) {
 		if !strings.Contains(tags, want) {
 			t.Errorf("ffprobe output is missing %q:\n%s", want, firstLines(tags, 30))
 		}
+	}
+}
+
+// The track the fake catalogue answers with, and the two replies it gives.
+const (
+	danzaName = "Lucenzo; Don Omar - Danza Kuduro.ncm"
+	danzaID   = int64(2008994719)
+
+	danzaSearchReply = `{"code":200,"result":{"songCount":1,"songs":[
+	 {"id":2008994719,"name":"Danza Kuduro",
+	  "artists":[{"name":"Lucenzo"},{"name":"Don Omar"}],
+	  "album":{"name":"Ritmo Do Brasil"},"duration":214253}]}}`
+
+	danzaLyricReply = `{"code":200,"lrc":{"lyric":"[00:01.000]Danza\n[00:05.000]Kuduro"},
+	 "tlyric":{"lyric":"[00:01.000]舞\n[00:05.000]库杜罗"}}`
+)
+
+// TestProcessTagsAFileWithNoMetadataFromItsName is the user's case: the
+// container's metadata block is empty, so the output used to carry the cover
+// and nothing else. The name the file was saved under still says what it is,
+// and that is what a player needs before it will list the track at all.
+func TestProcessTagsAFileWithNoMetadataFromItsName(t *testing.T) {
+	dir := t.TempDir()
+	src := writeNCM(t, dir, danzaName, coverArt(), flacPayload(), "")
+
+	res, err := Process(context.Background(), src, Options{
+		OutputDir: filepath.Join(dir, "out"),
+		Lyrics:    LyricsOff,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if res.Format != ncm.FormatFLAC {
+		t.Fatalf("format = %q, want flac", res.Format)
+	}
+
+	info, err := tag.Inspect(res.OutputPath)
+	if err != nil {
+		t.Fatalf("Inspect output: %v", err)
+	}
+	if info.Title != "Danza Kuduro" {
+		t.Errorf("title = %q, want it taken from the file name", info.Title)
+	}
+	if len(info.Artists) != 2 || info.Artists[0] != "Lucenzo" || info.Artists[1] != "Don Omar" {
+		t.Errorf("artists = %v, want both names from the file name", info.Artists)
+	}
+	// The album has no source in a file name, so it must stay absent rather
+	// than be invented.
+	if info.Album != "" {
+		t.Errorf("album = %q, want it left empty", info.Album)
+	}
+	if !info.HasCover {
+		t.Error("the cover did not survive the rewrite")
+	}
+	if res.MusicID != 0 || info.MusicID != 0 {
+		t.Errorf("res.MusicID = %d, file id = %d, want no id without a search", res.MusicID, info.MusicID)
+	}
+	if res.DisplayName != "Lucenzo; Don Omar - Danza Kuduro" {
+		t.Errorf("display name = %q, want the name parsed from the file", res.DisplayName)
+	}
+}
+
+// TestProcessSearchesByNameWhenTheContainerHasNoID is the root fix: with no id
+// in the container there is nothing to fetch lyrics for, so the song is looked
+// up by name once, and a match the matcher is sure of supplies the id, the
+// artist and the album the file was missing.
+func TestProcessSearchesByNameWhenTheContainerHasNoID(t *testing.T) {
+	cat := &catalogue{search: danzaSearchReply, lyric: danzaLyricReply}
+	client := fakeLyricClient(t, cat)
+
+	dir := t.TempDir()
+	src := writeNCM(t, dir, danzaName, coverArt(), flacPayload(), "")
+
+	res, err := Process(context.Background(), src, Options{
+		OutputDir: filepath.Join(dir, "out"),
+		Lyrics:    LyricsEmbedAndFile,
+		Client:    client,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+
+	if len(cat.searches()) == 0 {
+		t.Fatal("no by-name search was made for a container with no id")
+	}
+	if got := cat.fetches(); len(got) != 1 || got[0] != "2008994719" {
+		t.Errorf("fetched %v, want only the id the match settled on", got)
+	}
+	if res.MusicID != danzaID {
+		t.Errorf("res.MusicID = %d, want %d", res.MusicID, danzaID)
+	}
+	if res.Lyrics == nil {
+		t.Fatal("no lyrics attached to the result")
+	}
+
+	info, err := tag.Inspect(res.OutputPath)
+	if err != nil {
+		t.Fatalf("Inspect output: %v", err)
+	}
+	if info.MusicID != danzaID {
+		t.Errorf("NETEASE_MUSIC_ID = %d, want %d written into the file", info.MusicID, danzaID)
+	}
+	if !info.HasLyrics() {
+		t.Error("the fetched lyrics were not embedded")
+	}
+	if info.Album != "Ritmo Do Brasil" {
+		t.Errorf("album = %q, want it filled from the match", info.Album)
+	}
+	if info.Title != "Danza Kuduro" || len(info.Artists) != 2 {
+		t.Errorf("name = %q %v, want the title and both artists", info.Title, info.Artists)
+	}
+	if res.LRCPath == "" {
+		t.Error("no .lrc sidecar written in the mode that asks for both")
+	}
+}
+
+// TestProcessDoesNotGuessWhenTheNameSearchIsUnsure covers the other half of the
+// rule: a same-titled track by somebody else agrees on the title and nothing
+// else, so nothing is written and the reason reaches the user.
+func TestProcessDoesNotGuessWhenTheNameSearchIsUnsure(t *testing.T) {
+	// A different artist, same title: the scorer refuses to call this a match.
+	cat := &catalogue{
+		search: `{"code":200,"result":{"songs":[
+		 {"id":7,"name":"Danza Kuduro","artists":[{"name":"Some Cover Band"}],
+		  "album":{"name":"Covers"},"duration":214253}]}}`,
+		lyric: danzaLyricReply,
+	}
+	client := fakeLyricClient(t, cat)
+
+	dir := t.TempDir()
+	src := writeNCM(t, dir, danzaName, coverArt(), flacPayload(), "")
+
+	res, err := Process(context.Background(), src, Options{
+		OutputDir: filepath.Join(dir, "out"),
+		Lyrics:    LyricsEmbedAndFile,
+		Client:    client,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+
+	if len(cat.searches()) == 0 {
+		t.Error("the search was not even attempted")
+	}
+	if got := cat.fetches(); len(got) != 0 {
+		t.Errorf("lyrics were fetched for an unconfirmed match: %v", got)
+	}
+	if res.MusicID != 0 || res.Lyrics != nil || res.LRCPath != "" {
+		t.Errorf("an unsure match was written anyway: %+v", res)
+	}
+
+	reason := ""
+	for _, w := range res.Warnings {
+		if strings.Contains(w, "no song id") && strings.Contains(w, "artists do not match") {
+			reason = w
+		}
+	}
+	if reason == "" {
+		t.Errorf("warnings = %v, want the reason the match was refused", res.Warnings)
+	}
+
+	info, err := tag.Inspect(res.OutputPath)
+	if err != nil {
+		t.Fatalf("Inspect output: %v", err)
+	}
+	if info.MusicID != 0 {
+		t.Errorf("a guessed id was written: %d", info.MusicID)
+	}
+	if info.HasLyrics() {
+		t.Error("lyrics for an unconfirmed match were embedded")
+	}
+	// The name fallback still applies: refusing the match must not leave the
+	// file nameless.
+	if info.Title != "Danza Kuduro" || len(info.Artists) != 2 {
+		t.Errorf("name = %q %v, want it still taken from the file name", info.Title, info.Artists)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(res.OutputPath, ".flac") + ".lrc"); !os.IsNotExist(err) {
+		t.Error("a .lrc was written for an unconfirmed match")
+	}
+}
+
+// TestProcessUsesTheContainersIDWithoutSearching pins the old path unchanged: a
+// container that names its own track is taken at its word, so the lyrics are
+// fetched by id and the catalogue is never searched.
+func TestProcessUsesTheContainersIDWithoutSearching(t *testing.T) {
+	const metaJSON = `{"format":"flac","musicId":123456,"musicName":"Known Title",
+	 "artist":[["Known Artist",9]],"album":"Known Album","duration":214253}`
+	cat := &catalogue{search: danzaSearchReply, lyric: danzaLyricReply}
+	client := fakeLyricClient(t, cat)
+
+	dir := t.TempDir()
+	src := writeNCM(t, dir, "Some File Name.ncm", coverArt(), flacPayload(), metaJSON)
+
+	res, err := Process(context.Background(), src, Options{
+		OutputDir: filepath.Join(dir, "out"),
+		Lyrics:    LyricsEmbed,
+		Client:    client,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+
+	if got := cat.searches(); len(got) != 0 {
+		t.Errorf("searched although the container names its track: %v", got)
+	}
+	if got := cat.fetches(); len(got) != 1 || got[0] != "123456" {
+		t.Errorf("fetched %v, want the container's own id", got)
+	}
+	if res.MusicID != 123456 || res.Lyrics == nil {
+		t.Errorf("result = %+v, want the id from the container and its lyrics", res)
+	}
+	if res.DisplayName != "Known Artist - Known Title" {
+		t.Errorf("display name = %q, want the container's own", res.DisplayName)
+	}
+
+	info, err := tag.Inspect(res.OutputPath)
+	if err != nil {
+		t.Fatalf("Inspect output: %v", err)
+	}
+	// The container's metadata wins over the file name, field by field.
+	if info.Title != "Known Title" {
+		t.Errorf("title = %q, want the container's", info.Title)
+	}
+	if len(info.Artists) != 1 || info.Artists[0] != "Known Artist" {
+		t.Errorf("artists = %v, want the container's", info.Artists)
+	}
+	if info.Album != "Known Album" {
+		t.Errorf("album = %q, want the container's", info.Album)
+	}
+	if info.MusicID != 123456 {
+		t.Errorf("id in file = %d, want the container's", info.MusicID)
+	}
+	if filepath.Base(res.OutputPath) != "Known Artist - Known Title.flac" {
+		t.Errorf("output name = %q, want it from the container's metadata", filepath.Base(res.OutputPath))
 	}
 }

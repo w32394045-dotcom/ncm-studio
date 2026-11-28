@@ -141,6 +141,59 @@ func (c *Client) Search(ctx context.Context, keyword string, limit int) ([]Candi
 	return cands, nil
 }
 
+// searchPoolLimit is how many candidates one search asks for.
+//
+// One request now answers for every recording of a song, so the pool has to be
+// wide enough to hold them all: the library this was built for has eight
+// versions of one single, and a limit that cuts the family short would leave
+// the scorer choosing from whatever happened to arrive first.
+const searchPoolLimit = 30
+
+// SearchPool fetches the candidate pool for a song.
+//
+// The keyword is the version-stripped title, so one request answers for every
+// recording of it. Both forms are tried when the first finds nothing at all,
+// and the second is never skipped because an early candidate looked good — the
+// pool a file is scored against must not depend on which file in the group
+// happened to be processed first.
+//
+// It lives here rather than in one caller because two of them ask the same
+// question: the lyrics backfill, which works out a file's song from nothing,
+// and the decryptor, whose container may carry no id and so has to search for
+// one. One copy of the rules is what keeps the two pools identical.
+func SearchPool(ctx context.Context, client *Client, q Query) ([]Candidate, error) {
+	var (
+		all     []Candidate
+		seen    = map[int64]bool{}
+		lastErr error
+	)
+	for _, keyword := range q.GroupQueries() {
+		cands, err := client.Search(ctx, keyword, searchPoolLimit)
+		if err != nil {
+			if errors.Is(err, ErrSearchUnavailable) {
+				// The endpoint is refusing to answer at all. Trying the next
+				// form would be a second request into the same refusal.
+				return nil, err
+			}
+			lastErr = err
+			continue
+		}
+		for _, c := range cands {
+			if !seen[c.MusicID] {
+				seen[c.MusicID] = true
+				all = append(all, c)
+			}
+		}
+		if len(all) > 0 {
+			break
+		}
+	}
+	if len(all) == 0 && lastErr != nil {
+		return nil, lastErr
+	}
+	return all, nil
+}
+
 // searchRemote asks the endpoint once.
 //
 // A refusal is returned as it arrived rather than retried: the endpoint

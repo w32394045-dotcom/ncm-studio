@@ -374,3 +374,113 @@ func TestSearchWallIsNotRetriedOrCalledRateLimited(t *testing.T) {
 		t.Errorf("a login wall was tried %d times, want 1", got)
 	}
 }
+
+// poolStub answers each keyword with its own song list, which is what the pool
+// tests need: the two forms of one query have to be told apart, and a test that
+// returned the same body for both could not see which one was asked.
+type poolStub struct {
+	replies map[string]string // keyword -> search response
+
+	mu    sync.Mutex
+	asked []string
+}
+
+func (s *poolStub) RoundTrip(req *http.Request) (*http.Response, error) {
+	keyword := req.URL.Query().Get("s")
+	s.mu.Lock()
+	s.asked = append(s.asked, keyword)
+	s.mu.Unlock()
+
+	body, ok := s.replies[keyword]
+	if !ok {
+		body = `{"code":200,"result":{"songCount":0,"songs":[]}}`
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    req,
+	}, nil
+}
+
+func (s *poolStub) queries() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.asked...)
+}
+
+func poolClient(t *testing.T, stub *poolStub) *Client {
+	t.Helper()
+	c := NewClient(t.TempDir())
+	c.HTTP = &http.Client{Transport: stub}
+	c.MinInterval = 0
+	c.SearchMinInterval = 0
+	return c
+}
+
+// TestSearchPoolDropsDuplicatesAndAsksOnlyTheFirstForm: the pool is what a file
+// is scored against, so a song listed twice must reach the scorer once — a
+// duplicate would make Decide's tie-breaking count a coin flip — and the
+// title-only form must not be asked when the artist+title form already answered.
+func TestSearchPoolDropsDuplicatesAndAsksOnlyTheFirstForm(t *testing.T) {
+	const twoEditions = `{"code":200,"result":{"songs":[
+	 {"id":10,"name":"ひめごと","artists":[{"name":"高野麻里佳"}],"duration":1000},
+	 {"id":10,"name":"ひめごと","artists":[{"name":"高野麻里佳"}],"duration":1000},
+	 {"id":11,"name":"ひめごと(off vocal)","artists":[{"name":"高野麻里佳"}],"duration":1000}]}}`
+	stub := &poolStub{replies: map[string]string{"高野麻里佳 ひめごと": twoEditions}}
+	c := poolClient(t, stub)
+
+	cands, err := SearchPool(context.Background(), c, Query{Artists: []string{"高野麻里佳"}, Title: "ひめごと"})
+	if err != nil {
+		t.Fatalf("SearchPool: %v", err)
+	}
+	if len(cands) != 2 {
+		t.Fatalf("got %d candidates, want 2 (the duplicate id must be dropped)", len(cands))
+	}
+	if cands[0].MusicID != 10 || cands[1].MusicID != 11 {
+		t.Errorf("ids = %d,%d, want 10,11 in the order the catalogue returned them",
+			cands[0].MusicID, cands[1].MusicID)
+	}
+	if got := stub.queries(); len(got) != 1 || got[0] != "高野麻里佳 ひめごと" {
+		t.Errorf("asked %q, want only the artist+title form", got)
+	}
+}
+
+// TestSearchPoolFallsBackToTheTitleOnlyForm covers the file whose artist tag is
+// wrong or absent: the title alone is the second and last form, and it is only
+// asked when the first found nothing at all.
+func TestSearchPoolFallsBackToTheTitleOnlyForm(t *testing.T) {
+	const byTitle = `{"code":200,"result":{"songs":[
+	 {"id":10,"name":"ひめごと","artists":[{"name":"高野麻里佳"}],"duration":1000}]}}`
+	stub := &poolStub{replies: map[string]string{"ひめごと": byTitle}}
+	c := poolClient(t, stub)
+
+	cands, err := SearchPool(context.Background(), c, Query{Artists: []string{"高野麻里佳"}, Title: "ひめごと"})
+	if err != nil {
+		t.Fatalf("SearchPool: %v", err)
+	}
+	if len(cands) != 1 || cands[0].MusicID != 10 {
+		t.Fatalf("candidates = %+v, want the title-only match", cands)
+	}
+	if got := stub.queries(); len(got) != 2 {
+		t.Errorf("asked %q, want both forms", got)
+	}
+}
+
+// TestSearchPoolStopsOnASearchRefusal: a refusal is not "nothing matched". The
+// second form would be a second request into the same refusal, which is what
+// the client's cooldown exists to avoid, so the error goes straight up.
+func TestSearchPoolStopsOnASearchRefusal(t *testing.T) {
+	stub := &poolStub{replies: map[string]string{
+		"高野麻里佳 ひめごと": "<html><body>please log in</body></html>",
+		"ひめごと":       `{"code":200,"result":{"songs":[{"id":10,"name":"ひめごと"}]}}`,
+	}}
+	c := poolClient(t, stub)
+
+	if _, err := SearchPool(context.Background(), c, Query{Artists: []string{"高野麻里佳"}, Title: "ひめごと"}); !errors.Is(err, ErrSearchUnavailable) {
+		t.Fatalf("error = %v, want ErrSearchUnavailable", err)
+	}
+	if got := stub.queries(); len(got) != 1 {
+		t.Errorf("asked %q, want the refusal to stop the second form", got)
+	}
+}

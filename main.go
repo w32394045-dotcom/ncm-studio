@@ -562,20 +562,21 @@ func makeProcessor(st *store.Store, caches *lyricCaches) job.Processor {
 			lyricState = "failed"
 		}
 
-		title := it.Name
-		var musicID int64
-		if res.Meta != nil {
-			if name := res.Meta.DisplayName(); name != "" {
-				title = name
-			}
-			musicID = res.Meta.MusicID
+		// The pipeline reports the name and the id it settled on, which are not
+		// always the container's own: a file with an empty metadata block gets
+		// its name from the source file and its id from a confirmed search.
+		// Recording the raw "xxx.ncm" name and a zero id is what left the cover
+		// and info pages with nothing to look up.
+		title := res.DisplayName
+		if title == "" {
+			title = it.Name
 		}
 		if err := st.Record(store.Record{
 			SourceHash: hash,
 			SourcePath: it.Path,
 			OutputPath: res.OutputPath,
 			Title:      title,
-			MusicID:    musicID,
+			MusicID:    res.MusicID,
 			Lyrics:     res.Lyrics != nil,
 			At:         time.Now(),
 		}); err != nil {
