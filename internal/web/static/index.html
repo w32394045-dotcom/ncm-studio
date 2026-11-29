@@ -2395,7 +2395,52 @@ function fmtDate(iso) {
   }
 }
 
-const baseName = (p) => String(p || "").replace(/\/+$/, "").split("/").pop() || "/";
+// Paths arrive in the host's own form — "C:\Users\me" on Windows, "/home/me"
+// elsewhere — so the helpers below accept either separator instead of assuming
+// one. Getting this wrong is not cosmetic: a Windows path split on "/" is a
+// single segment, which makes the breadcrumb a dead end and the folder picker
+// unable to leave the volume it started on.
+const baseName = (p) => String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "/";
+
+const pathSep = (p) => (String(p || "").includes("\\") ? "\\" : "/");
+
+// splitPath breaks a path into its root and the segments below it. The root is
+// the drive on Windows ("D:\"), the share on a UNC path, or "/" elsewhere.
+function splitPath(p) {
+  const raw = String(p || "");
+  const vol = /^([A-Za-z]:)[\\/]*/.exec(raw);
+  if (vol) {
+    return { root: vol[1] + "\\", parts: raw.slice(vol[0].length).split(/[\\/]+/).filter(Boolean) };
+  }
+  const unc = /^[\\/]{2}([^\\/]+)[\\/]+([^\\/]+)[\\/]*/.exec(raw);
+  if (unc) {
+    return {
+      root: "\\\\" + unc[1] + "\\" + unc[2],
+      parts: raw.slice(unc[0].length).split(/[\\/]+/).filter(Boolean),
+    };
+  }
+  return { root: "/", parts: raw.split("/").filter(Boolean) };
+}
+
+// joinPath appends one name to a directory, keeping the directory's own
+// separator so the server sees "D:\Music\x" rather than "D:\Music/x".
+function joinPath(dir, name) {
+  const base = String(dir || "");
+  if (!base) return name;
+  const sep = pathSep(base);
+  return /[\\/]$/.test(base) ? base + name : base + sep + name;
+}
+
+// rootLabel names a shortcut chip. Drives stand for themselves; everything else
+// is looked up as files.root.<name>, and a name with no translation shows its
+// raw form instead of the key.
+function rootLabel(r) {
+  if (/^[A-Za-z]:$/.test(r.name)) return r.name;
+  const key = "files.root." + r.name;
+  const dict = S.dict[S.lang] || {};
+  if (dict[key] !== undefined || (S.dict.en || {})[key] !== undefined) return t(key);
+  return r.name;
+}
 
 /* ── Tabs ───────────────────────────────────────────────────────────────── */
 const PANELS = {
@@ -3238,20 +3283,25 @@ async function loadDir(path) {
 function renderBrowser() {
   const { path, parent, entries, roots } = S.browse;
 
-  // Breadcrumb: cumulative segments from the root.
+  // Breadcrumb: the root the path lives on, then cumulative segments. The root
+  // is the drive itself on Windows, so "C:\Users\ptfm\Music" reads as
+  // "C:\ › Users › ptfm › Music" and clicking "C:\" climbs to the top of that
+  // partition instead of jumping to an unrelated one.
   const crumbs = $("crumbs");
   crumbs.innerHTML = "";
-  const parts = String(path || "").split("/").filter(Boolean);
-  let acc = "";
+  const { root, parts } = splitPath(path);
   const rootBtn = document.createElement("button");
   rootBtn.type = "button";
   rootBtn.className = "crumb";
-  rootBtn.textContent = "/";
-  rootBtn.addEventListener("click", () => loadDir("/"));
+  rootBtn.textContent = root;
+  rootBtn.title = root;
+  if (parts.length === 0) rootBtn.setAttribute("aria-current", "page");
+  else rootBtn.addEventListener("click", () => loadDir(root));
   crumbs.appendChild(rootBtn);
 
+  let acc = root;
   parts.forEach((part, i) => {
-    acc += "/" + part;
+    acc = joinPath(acc, part);
     const sep = document.createElement("span");
     sep.className = "crumb-sep";
     sep.textContent = "›";
@@ -3274,7 +3324,7 @@ function renderBrowser() {
     b.type = "button";
     b.className = "rootchip";
     if (r.path === path) b.dataset.current = "true";
-    b.textContent = t("files.root." + r.name) || r.name;
+    b.textContent = rootLabel(r);
     b.title = r.path;
     b.addEventListener("click", () => loadDir(r.path));
     rootBox.appendChild(b);
@@ -3362,10 +3412,11 @@ async function renameEntry(e) {
     value: e.name,
   });
   if (!name || name === e.name) return;
-  if (name.includes("/")) { toast(t("files.renameFailed", { msg: "invalid name" }), "err"); return; }
-  const dir = S.browse.path.replace(/\/+$/, "");
+  // A separator in a name would post something that means "move", not "rename",
+  // and both separators count on the platform that has two of them.
+  if (/[\\/]/.test(name)) { toast(t("files.renameFailed", { msg: "invalid name" }), "err"); return; }
   try {
-    await post("/api/rename", { from: e.path, to: dir + "/" + name });
+    await post("/api/rename", { from: e.path, to: joinPath(S.browse.path, name) });
     loadDir(S.browse.path);
   } catch (err) {
     toast(t("files.renameFailed", { msg: err.message }), "err");
@@ -3401,9 +3452,8 @@ $("refreshBtn").addEventListener("click", () => loadDir(S.browse.path));
 $("mkdirBtn").addEventListener("click", async () => {
   const name = await askText({ title: t("files.newFolder"), label: t("files.newFolderPrompt"), value: "" });
   if (!name) return;
-  const dir = S.browse.path.replace(/\/+$/, "");
   try {
-    await post("/api/mkdir", { path: dir + "/" + name });
+    await post("/api/mkdir", { path: joinPath(S.browse.path, name) });
     loadDir(S.browse.path);
   } catch (err) {
     toast(t("files.mkdirFailed", { msg: err.message }), "err");
@@ -3470,17 +3520,17 @@ const picker = {
       else b.addEventListener("click", () => this.load(target));
       return b;
     };
-    const parts = String(this.path || "").split("/").filter(Boolean);
-    let acc = "";
-    crumbs.appendChild(crumb("/", "/", parts.length === 0));
-    parts.forEach((part, i) => {
-      acc += "/" + part;
+    const sp = splitPath(this.path);
+    let acc = sp.root;
+    crumbs.appendChild(crumb(sp.root, sp.root, sp.parts.length === 0));
+    sp.parts.forEach((part, i) => {
+      acc = joinPath(acc, part);
       const sep = document.createElement("span");
       sep.className = "crumb-sep";
       sep.textContent = "›";
       sep.setAttribute("aria-hidden", "true");
       crumbs.appendChild(sep);
-      crumbs.appendChild(crumb(part, acc, i === parts.length - 1));
+      crumbs.appendChild(crumb(part, acc, i === sp.parts.length - 1));
     });
 
     const roots = $("pickerRootsRow");
@@ -3491,7 +3541,7 @@ const picker = {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "rootchip";
-      b.textContent = t("files.root." + r.name) || r.name;
+      b.textContent = rootLabel(r);
       b.title = r.path;
       b.addEventListener("click", () => this.load(r.path));
       roots.appendChild(b);
@@ -3620,7 +3670,7 @@ async function finishSetup() {
   }
   // An emptied field falls back to what the folder implies rather than to
   // whatever the server happened to be holding.
-  const output = $("setupOut").value.trim() || dir.replace(/\/+$/, "") + "/ncm-output";
+  const output = $("setupOut").value.trim() || joinPath(dir, "ncm-output");
   const workspace = $("setupWork").value.trim() || S.meta.defaultWorkspace || "";
 
   const btn = $("setupStart");

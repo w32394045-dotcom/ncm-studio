@@ -14,3 +14,6 @@ ncm-studio-data/
 *.out
 /.gocache/
 /.gopath/
+
+# Local scratch builds (the release artifacts come out of CI, not a laptop).
+/dist-local/

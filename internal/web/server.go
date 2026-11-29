@@ -731,18 +731,18 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// rootCandidate is one shortcut in the folder browser, before it has been
+// proved to exist.
+type rootCandidate struct{ name, path string }
+
 // browseRoots lists the places worth offering as shortcuts. Missing ones are
 // simply omitted, so the same list works on a phone and a desktop.
 func browseRoots() []map[string]string {
-	home, _ := os.UserHomeDir()
-	candidates := []struct{ name, path string }{
-		{"home", home},
-		{"storage", "/storage/emulated/0"},
-		{"sdcard", "/sdcard"},
-		{"downloads", "/storage/emulated/0/Download"},
-		{"music", "/storage/emulated/0/Music"},
-		{"root", "/"},
+	candidates := make([]rootCandidate, 0, 8)
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, rootCandidate{"home", home})
 	}
+	candidates = append(candidates, platformRoots()...)
 	out := make([]map[string]string, 0, len(candidates))
 	seen := map[string]bool{}
 	for _, c := range candidates {

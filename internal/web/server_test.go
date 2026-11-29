@@ -10,10 +10,12 @@ import (
 	"ncm-studio/internal/backfill"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -408,6 +410,71 @@ func TestBrowseMkdirRenameDelete(t *testing.T) {
 	postJSON(t, srv.URL+"/api/delete", map[string]any{"paths": []string{filepath.Join(cfg.Output, "renamed.flac")}})
 	if _, err := os.Stat(filepath.Join(cfg.Output, "renamed.flac")); !os.IsNotExist(err) {
 		t.Error("delete did not remove the file")
+	}
+}
+
+// TestBrowseRootsCoverEveryVolume guards the complaint that only C: could be
+// reached: the page can navigate into a folder but never above a drive root, so
+// every partition has to arrive as a root of its own or it is unreachable.
+func TestBrowseRootsCoverEveryVolume(t *testing.T) {
+	srv, _, _ := newTestServer(t, nil)
+
+	// The volume this machine runs from exists everywhere, unlike D: or E:.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skipf("no home directory to derive a volume from: %v", err)
+	}
+	vol := string(filepath.Separator)
+	if runtime.GOOS == "windows" {
+		vol = filepath.VolumeName(home) + `\`
+	}
+
+	var listing struct {
+		Path   string              `json:"path"`
+		Parent string              `json:"parent"`
+		Roots  []map[string]string `json:"roots"`
+	}
+	getJSON(t, srv.URL+"/api/browse?path="+url.QueryEscape(vol), &listing)
+
+	if listing.Path != vol {
+		t.Fatalf("browsing %q reported path %q", vol, listing.Path)
+	}
+	// The browser has no parent above the volume, so the page must lean on the
+	// root chips to switch partitions — which is what makes their contents the
+	// point of this test.
+	if listing.Parent != "" {
+		t.Errorf("parent of volume root = %q, want empty", listing.Parent)
+	}
+
+	offer := map[string]bool{}
+	for _, r := range listing.Roots {
+		offer[r["path"]] = true
+	}
+	if !offer[vol] {
+		t.Fatalf("volume %q missing from roots %+v", vol, listing.Roots)
+	}
+	if len(listing.Roots) == 0 {
+		t.Fatal("no roots at all offered")
+	}
+
+	if runtime.GOOS == "windows" {
+		drive := regexp.MustCompile(`^[A-Za-z]:\\$`)
+		drives := 0
+		for _, r := range listing.Roots {
+			if !drive.MatchString(r["path"]) {
+				continue
+			}
+			drives++
+			// The chip is named after the letter and nothing else, so the page
+			// has no translation key to look up for it.
+			want := strings.ToUpper(r["path"][:1]) + ":"
+			if r["name"] != want {
+				t.Errorf("drive root %q named %q, want %q", r["path"], r["name"], want)
+			}
+		}
+		if drives == 0 {
+			t.Errorf("no drive roots offered on Windows: %+v", listing.Roots)
+		}
 	}
 }
 
