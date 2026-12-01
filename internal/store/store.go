@@ -685,21 +685,39 @@ func (s *Store) AlreadyDone(hash string) bool {
 	return err == nil
 }
 
-// ShouldDecrypt reports whether a batch should decrypt this source now: true
-// when it has no output yet, and true when the Existing setting asks for another
-// copy of one that does.
-func (s *Store) ShouldDecrypt(hash string) bool {
-	return s.ShouldDecryptWith(hash, s.Config().Existing)
-}
-
-// ShouldDecryptWith is ShouldDecrypt for a mode chosen for one batch — the
-// answer to the page's "ask every time" question — instead of the stored
-// setting.
-func (s *Store) ShouldDecryptWith(hash string, mode ExistingMode) bool {
+// ShouldDecrypt reports whether a batch should decrypt this source now.
+//
+// "Skip" skips what is already where this run writes: a copy recorded into
+// *another* output folder is not in place for this run, so changing the output
+// folder cannot leave the new one empty. Overwrite and keep always decrypt
+// again; ask with no answer does nothing (see ExistingAsk).
+func (s *Store) ShouldDecrypt(hash, outDir string, mode ExistingMode, answered bool) bool {
 	if !s.AlreadyDone(hash) {
 		return true
 	}
-	return mode == ExistingOverwrite || mode == ExistingKeep
+	switch mode {
+	case ExistingOverwrite, ExistingKeep:
+		return true
+	case ExistingSkip:
+		// answered is a click in the "ask every time" dialog: it is obeyed as
+		// given, including for sources recorded elsewhere. The stored setting is
+		// a default, so it only skips what is already in this folder.
+		return !(answered || s.doneHere(hash, outDir))
+	default: // ExistingAsk, and the batch reached a processor without an answer
+		return false
+	}
+}
+
+// doneHere reports whether a source's output is in outDir already.
+func (s *Store) doneHere(hash, outDir string) bool {
+	r, ok := s.Lookup(hash)
+	if !ok || r.OutputPath == "" || outDir == "" {
+		return false
+	}
+	if _, err := os.Stat(r.OutputPath); err != nil {
+		return false
+	}
+	return SameDir(filepath.Dir(r.OutputPath), outDir)
 }
 
 // SameDir reports whether two paths name the same directory. The lexical

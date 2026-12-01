@@ -83,7 +83,9 @@ node tools/check-static.cjs
   「重新解密到当前输出目录」按钮走 `POST /api/redecrypt`：它扫描扫描目录，只挑「记录里的输出
   存在、但不在当前输出目录」的源，`Force: true` 起一批。判断同一目录用 `store.SameDir`
   （先比 `filepath.Clean`，再退回 `os.SameFile`，把大小写和软链也算进去）。**不要**把「目录
-  不同」直接当成"未解密"：那样会把用户的「跳过」选择剥夺掉，一改输出目录就整批重来。
+  不同」直接当成"未解密"：那样会把用户的「跳过」选择剥夺掉……但反过来也不行：`skip` 只跳
+  **已经在当前输出目录里**的（`store.ShouldDecrypt` 同时看模式、`doneHere` 和「这次是不是
+  用户点过的答案」）。记录在别处的，按开始就会解密到当前目录，否则换了输出目录新目录永远是空的。
   「覆盖」靠 `pipeline.Options.Overwrite`，「保留旧的」就是 `outputPath` 原来的编号逻辑
   （`(1)`、`(2)`… 一直往后数）。
 - 写文件都是先写 `.part` 再改名，中途断电不会毁掉原文件。`tag.SetLyrics` 和

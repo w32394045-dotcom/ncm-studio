@@ -2,7 +2,6 @@ package store
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -86,71 +85,66 @@ func TestAlreadyDoneForgetsDeletedOutput(t *testing.T) {
 	}
 }
 
-// TestShouldDecryptFollowsTheExistingSetting is the rule a conversion uses: a
-// source that already has an output is skipped unless the setting asks for
-// another copy. It also pins the restored default — the record is a cache, and
-// where its output lives does not take that away.
+// TestShouldDecryptFollowsTheExistingSetting is the rule a conversion uses.
+//
+// "Skip" skips what is already where this run writes — not a copy recorded into
+// another output folder, or a new output folder would stay empty. Overwrite and
+// keep always decrypt again, ask with no answer does nothing, and an answer from
+// the page's question is obeyed as given.
 func TestShouldDecryptFollowsTheExistingSetting(t *testing.T) {
 	st, root := openStore(t)
 
 	const hash = "cafebabe"
-	if !st.ShouldDecrypt(hash) {
+	outDir := filepath.Join(root, "out")
+	otherDir := filepath.Join(root, "other")
+	for _, d := range []string{outDir, otherDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !st.ShouldDecrypt(hash, outDir, ExistingSkip, false) {
 		t.Fatal("a source with no record should be decrypted")
 	}
 
-	out := filepath.Join(root, "song.flac")
+	out := filepath.Join(outDir, "song.flac")
 	if err := os.WriteFile(out, []byte("audio"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Record(Record{SourceHash: hash, OutputPath: out}); err != nil {
 		t.Fatal(err)
 	}
-	if st.ShouldDecrypt(hash) {
-		t.Error("skip is the default; a run over a finished library decrypted it again")
+	if st.ShouldDecrypt(hash, outDir, ExistingSkip, false) {
+		t.Error("skip decrypted a copy that is already in this folder")
 	}
-
 	for _, mode := range []ExistingMode{ExistingOverwrite, ExistingKeep} {
-		if err := st.Patch([]byte(fmt.Sprintf(`{"existing":%d}`, int(mode)))); err != nil {
-			t.Fatal(err)
+		if !st.ShouldDecrypt(hash, outDir, mode, false) {
+			t.Errorf("mode %d left a finished source alone", int(mode))
 		}
-		if !st.ShouldDecrypt(hash) {
-			t.Errorf("mode %d: a source with an output was left alone", int(mode))
-		}
+	}
+	// "Ask every time" is a question, not a mode: no answer, no work.
+	if st.ShouldDecrypt(hash, outDir, ExistingAsk, false) {
+		t.Error("ask decrypted without an answer")
 	}
 
-	// "Ask every time" is a question, not a mode: a batch that reached a
-	// processor without an answer does nothing rather than choosing.
-	if err := st.Patch([]byte(fmt.Sprintf(`{"existing":%d}`, int(ExistingAsk)))); err != nil {
-		t.Fatal(err)
+	// The report this rule exists for: the copy was written into another output
+	// folder, so it is not in place for a run writing here, and skip must still
+	// convert it.
+	if !st.ShouldDecrypt(hash, otherDir, ExistingSkip, false) {
+		t.Error("skip left a source that lives in another output folder alone")
 	}
-	if st.ShouldDecrypt(hash) {
-		t.Error("ask decrypted a file without waiting for an answer")
-	}
-	// The page's answer is per batch, and it is what ShouldDecryptWith takes.
-	for _, mode := range []ExistingMode{ExistingOverwrite, ExistingKeep} {
-		if !st.ShouldDecryptWith(hash, mode) {
-			t.Errorf("a batch answer of %d did not decrypt", int(mode))
-		}
-	}
-	if st.ShouldDecryptWith(hash, ExistingSkip) {
-		t.Error("a batch answer of skip decrypted anyway")
-	}
-	if st.ShouldDecryptWith(hash, ExistingAsk) {
-		t.Error("an unanswered batch decrypted anyway")
+	// A click in the dialog is obeyed as given, including for that case.
+	if st.ShouldDecrypt(hash, otherDir, ExistingSkip, true) {
+		t.Error("an answered skip was ignored")
 	}
 
-	// Back to skip; then a deleted output re-queues the track whichever mode is
-	// set, because there is no copy to leave alone any more.
+	// A deleted output re-queues the track: there is no copy to leave alone.
 	if err := st.Patch([]byte(`{"existing":0}`)); err != nil {
 		t.Fatal(err)
-	}
-	if st.ShouldDecrypt(hash) {
-		t.Error("the setting did not go back to skipping")
 	}
 	if err := os.Remove(out); err != nil {
 		t.Fatal(err)
 	}
-	if !st.ShouldDecrypt(hash) {
+	if !st.ShouldDecrypt(hash, outDir, ExistingSkip, false) {
 		t.Error("a missing output should be decrypted again")
 	}
 
