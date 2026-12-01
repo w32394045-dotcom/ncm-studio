@@ -166,10 +166,16 @@ const (
 	// because a user who runs three times gets three copies rather than one
 	// overwritten twice.
 	ExistingKeep
+	// ExistingAsk makes the page ask which of the three answers applies to the
+	// batch about to start. It is a question, not a mode: a batch that reaches a
+	// processor without an answer — a command line run, or an API client that
+	// read the setting but did not ask — does nothing, because doing any of the
+	// three on the user's behalf is what this setting exists to avoid.
+	ExistingAsk
 )
 
 // Valid reports whether a mode is one this build knows.
-func (m ExistingMode) Valid() bool { return m >= ExistingSkip && m <= ExistingKeep }
+func (m ExistingMode) Valid() bool { return m >= ExistingSkip && m <= ExistingAsk }
 
 // Config is the subset of settings the web UI can change. Address and port
 // stay on the command line, since changing them would need a restart anyway.
@@ -683,10 +689,17 @@ func (s *Store) AlreadyDone(hash string) bool {
 // when it has no output yet, and true when the Existing setting asks for another
 // copy of one that does.
 func (s *Store) ShouldDecrypt(hash string) bool {
+	return s.ShouldDecryptWith(hash, s.Config().Existing)
+}
+
+// ShouldDecryptWith is ShouldDecrypt for a mode chosen for one batch — the
+// answer to the page's "ask every time" question — instead of the stored
+// setting.
+func (s *Store) ShouldDecryptWith(hash string, mode ExistingMode) bool {
 	if !s.AlreadyDone(hash) {
 		return true
 	}
-	return s.Config().Existing != ExistingSkip
+	return mode == ExistingOverwrite || mode == ExistingKeep
 }
 
 // SameDir reports whether two paths name the same directory. The lexical

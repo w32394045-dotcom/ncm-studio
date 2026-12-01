@@ -68,6 +68,12 @@ type Item struct {
 	// they meant.
 	Force bool `json:"force,omitempty"`
 
+	// ExistingMode overrides, for this batch, what a conversion does with a
+	// source that was already decrypted: the answer to the page's "ask every
+	// time" question. A pointer because "no answer" has to stay distinct from
+	// the mode whose number happens to be the default. See store.ExistingMode.
+	ExistingMode *int `json:"existingMode,omitempty"`
+
 	State  State  `json:"state"`
 	Stage  string `json:"stage,omitempty"`
 	Done   int64  `json:"done"`

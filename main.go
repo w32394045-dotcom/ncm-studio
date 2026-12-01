@@ -519,12 +519,25 @@ func makeProcessor(st *store.Store, caches *lyricCaches) job.Processor {
 		if err != nil {
 			return job.Result{}, fmt.Errorf("read file: %w", err)
 		}
-		// A source that was already decrypted is left alone unless the settings
-		// ask for another copy, or this item was forced — which is what the
-		// page's "decrypt again here" action does, for the case where the
-		// record points into another output folder. The record is a cache, not
-		// a lock; see store.ShouldDecrypt.
-		if !it.Force && !st.ShouldDecrypt(hash) {
+		// What a source that was already decrypted gets this run: the setting,
+		// or the answer the page collected for this one batch when the setting
+		// says to ask. "Ask" is not something a processor can do — a run that
+		// got no answer does nothing, rather than picking one on the user's
+		// behalf.
+		existing := cfg.Existing
+		if it.ExistingMode != nil {
+			if m := store.ExistingMode(*it.ExistingMode); m.Valid() {
+				existing = m
+			}
+		}
+		if existing == store.ExistingAsk {
+			existing = store.ExistingSkip
+		}
+		// A source that was already decrypted is left alone unless that mode
+		// wants another copy, or this item was forced — which is what the
+		// settings page's "decrypt again into this folder" button does. The
+		// record is a cache, not a lock; see store.ShouldDecryptWith.
+		if !it.Force && !st.ShouldDecryptWith(hash, existing) {
 			rec, _ := st.Lookup(hash)
 			// Cached, not done: nothing was written this run, which is what keeps
 			// the source file out of the offer to delete it afterwards.
@@ -553,7 +566,7 @@ func makeProcessor(st *store.Store, caches *lyricCaches) job.Processor {
 			OutputDir: cfg.Output,
 			Lyrics:    pipeline.LyricsMode(mode),
 			Client:    client,
-			Overwrite: cfg.Existing == store.ExistingOverwrite,
+			Overwrite: existing == store.ExistingOverwrite,
 		}, func(p pipeline.Progress) {
 			report(p.Stage, p.Done, p.Total)
 		})

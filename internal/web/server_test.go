@@ -433,6 +433,120 @@ func TestStartForwardsForce(t *testing.T) {
 	}
 }
 
+// TestRedecryptQueuesOnlySourcesRecordedElsewhere covers the settings page's
+// button: it converts exactly the files whose record points into another output
+// folder, and nothing else. A source recorded in the output folder is left alone;
+// a source with no record is the start button's business.
+func TestRedecryptQueuesOnlySourcesRecordedElsewhere(t *testing.T) {
+	queued := make(chan *job.Item, 4)
+	srv, st, _ := newTestServer(t, func(ctx context.Context, it *job.Item, report job.Reporter) (job.Result, error) {
+		queued <- it
+		return job.Result{Output: it.Path + ".flac"}, nil
+	})
+	cfg := st.Config()
+
+	// The default size filter is 500 KB, and this endpoint applies it. Each file
+	// gets its own byte: the fingerprint is the content, and three identical
+	// files would share one record.
+	big := make([]byte, 600<<10)
+	elsewhere := filepath.Join(cfg.Dir, "elsewhere.ncm")
+	here := filepath.Join(cfg.Dir, "here.ncm")
+	fresh := filepath.Join(cfg.Dir, "fresh.ncm")
+	for i, p := range []string{elsewhere, here, fresh} {
+		big[0] = byte('a' + i)
+		if err := os.WriteFile(p, big, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	oldOut := filepath.Join(t.TempDir(), "elsewhere.flac")
+	write(t, oldOut, "audio")
+	h1, err := st.FingerprintCached(elsewhere)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Record(store.Record{SourceHash: h1, OutputPath: oldOut}); err != nil {
+		t.Fatal(err)
+	}
+
+	hereOut := filepath.Join(cfg.Output, "here.flac")
+	write(t, hereOut, "audio")
+	h2, err := st.FingerprintCached(here)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Record(store.Record{SourceHash: h2, OutputPath: hereOut}); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := http.Post(srv.URL+"/api/redecrypt", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	var got map[string]int
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got["queued"] != 1 {
+		t.Fatalf("queued = %d, want only the file recorded elsewhere", got["queued"])
+	}
+
+	select {
+	case it := <-queued:
+		if it.Path != elsewhere {
+			t.Errorf("queued %q, want %q", it.Path, elsewhere)
+		}
+		if !it.Force {
+			t.Error("Force = false: the batch would skip the file it was started for")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the processor never ran")
+	}
+}
+
+// TestStartForwardsTheBatchExistingAnswer is the "ask every time" half: the
+// answer collected by the page travels with the batch, so the processor does not
+// have to guess what was chosen.
+func TestStartForwardsTheBatchExistingAnswer(t *testing.T) {
+	seen := make(chan *job.Item, 2)
+	srv, st, _ := newTestServer(t, func(ctx context.Context, it *job.Item, report job.Reporter) (job.Result, error) {
+		seen <- it
+		return job.Result{Output: it.Path + ".flac"}, nil
+	})
+	cfg := st.Config()
+	src := filepath.Join(cfg.Dir, "song.ncm")
+	write(t, src, "one")
+
+	body, err := json.Marshal(map[string]any{"paths": []string{src}, "existing": int(store.ExistingKeep)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Post(srv.URL+"/api/start", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("start: status %d", resp.StatusCode)
+	}
+
+	select {
+	case it := <-seen:
+		if it.ExistingMode == nil {
+			t.Fatal("the batch answer did not reach the processor")
+		}
+		if *it.ExistingMode != int(store.ExistingKeep) {
+			t.Errorf("ExistingMode = %d, want keep", *it.ExistingMode)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the processor never ran")
+	}
+}
+
 func TestBrowseMkdirRenameDelete(t *testing.T) {
 	srv, st, _ := newTestServer(t, nil)
 	cfg := st.Config()

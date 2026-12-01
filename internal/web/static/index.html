@@ -375,21 +375,6 @@ main{ flex:1 1 auto; display:flex; flex-direction:column; }
   .pickbar .hint{ display:none; }
 }
 
-/* The offer bar: a source that is decrypted, but into another output folder, is
-   not something a batch will touch on its own. The action has to be visible and
-   one click, and it must not look like a state of the list. */
-.notice{
-  display:flex; align-items:center; gap:8px; flex-wrap:wrap;
-  padding:10px 16px;
-  font-size:13px;
-  background:var(--primary-weak);
-  border-bottom:1px solid var(--border);
-}
-.notice .hint{ color:var(--fg-soft); }
-@media (max-width:560px){
-  .notice .hint{ display:none; }
-}
-
 /* ── File list ──────────────────────────────────────────────────────────── */
 .filelist{ list-style:none; margin:0; padding:0; }
 .filelist:empty{ display:none; }
@@ -1199,18 +1184,6 @@ dialog.dlg-wide[open]{
         <button class="btn btn-sm btn-quiet" id="pickEnter" type="button" data-i18n="pick.enter"></button>
       </div>
 
-      <!-- Finished work that is not where it was asked to be: the record says
-           this source was decrypted, but into another output folder. Offered
-           rather than done — re-decrypting a library is the user's decision. -->
-      <div class="notice" id="elsewhereBar" hidden>
-        <svg class="icon icon-sm" aria-hidden="true"><use href="#i-refresh"/></svg>
-        <span class="hint" id="elsewhereHint"></span>
-        <span class="spacer"></span>
-        <button class="btn btn-sm" id="elsewhereBtn" type="button">
-          <span data-i18n="source.redecrypt"></span>
-        </button>
-      </div>
-
       <!-- The picker replaces the list's own controls rather than standing
            beside them, so there is never a moment where "delete" and "select
            all" are both on screen meaning different selections. -->
@@ -1762,8 +1735,26 @@ dialog.dlg-wide[open]{
                   <span class="opt-desc" data-i18n="settings.existingKeepDesc"></span>
                 </span>
               </label>
+              <label class="opt">
+                <input type="radio" name="existing" value="3">
+                <span class="opt-text">
+                  <span class="opt-title" data-i18n="settings.existingAsk"></span>
+                  <span class="opt-desc" data-i18n="settings.existingAskDesc"></span>
+                </span>
+              </label>
             </div>
             <p class="hint" data-i18n="settings.existingHint"></p>
+            <!-- The one-off action, next to the setting it is the exception to:
+                 a source recorded as decrypted elsewhere is not this run's
+                 business, and pressing this converts exactly those into the
+                 output folder set now. -->
+            <div class="row-inline" style="margin-top:10px">
+              <button class="btn" id="redecryptBtn" type="button">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-refresh"/></svg>
+                <span data-i18n="settings.redecrypt"></span>
+              </button>
+            </div>
+            <p class="hint" data-i18n="settings.redecryptHint"></p>
           </div>
         </div>
 
@@ -2181,7 +2172,7 @@ dialog.dlg-wide[open]{
       <label for="askInput" id="askLabel"></label>
       <input class="input" id="askInput" autocomplete="off" spellcheck="false">
     </div>
-    <div class="dlg-actions">
+    <div class="dlg-actions" id="askActions">
       <button type="button" class="btn" id="askCancel" data-i18n="common.cancel"></button>
       <button type="submit" class="btn btn-primary" id="askOk" data-i18n="common.confirm"></button>
     </div>
@@ -2207,9 +2198,6 @@ const S = {
   files: [],
   jobs: new Map(),      // path -> job item
   selected: new Set(),
-  // The paths whose record points into another output folder; see
-  // renderElsewhereBar. Kept here because the offer button reads it.
-  elsewhere: [],
   modes: new Map(),     // path -> landing override for this one file
   running: false,
   batch: { total: 0, done: 0 },
@@ -2405,10 +2393,33 @@ function openDialog(opts) {
     ok.className = "btn " + (opts.danger ? "btn-danger" : "btn-primary");
     $("askCancel").textContent = t("common.cancel");
 
+    // A question with more than two answers: one button per answer, and the
+    // confirm button steps aside. They are built per call and removed on the way
+    // out, so two questions in a row cannot inherit each other's answers.
+    const choices = opts.choices || null;
+    const extra = [];
+    if (choices && choices.length) {
+      ok.hidden = true;
+      for (const c of choices) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "btn" + (c.primary ? " btn-primary" : "");
+        b.textContent = c.label;
+        b.addEventListener("click", () => finish(c.value));
+        $("askActions").insertBefore(b, $("askCancel"));
+        extra.push(b);
+      }
+    } else {
+      ok.hidden = false;
+    }
+
     let done = false;
     const finish = (val) => {
       if (done) return;
       done = true;
+      for (const b of extra) b.remove();
+      ok.hidden = false;
+      field.hidden = false;
       $("askForm").removeEventListener("submit", onSubmit);
       dlg.removeEventListener("close", onClose);
       if (dlg.open) dlg.close();
@@ -2418,11 +2429,11 @@ function openDialog(opts) {
       e.preventDefault();
       finish(useInput ? input.value.trim() : true);
     };
-    const onClose = () => finish(useInput ? null : false);
+    const onClose = () => finish(useInput || choices ? null : false);
 
     $("askForm").addEventListener("submit", onSubmit);
     dlg.addEventListener("close", onClose);
-    $("askCancel").onclick = () => finish(useInput ? null : false);
+    $("askCancel").onclick = () => finish(useInput || choices ? null : false);
 
     dlg.showModal();
     if (useInput) {
@@ -2430,6 +2441,8 @@ function openDialog(opts) {
         input.focus();
         input.select();
       }, 30);
+    } else if (extra.length) {
+      extra[extra.length - 1].focus();
     } else {
       ok.focus();
     }
@@ -2819,25 +2832,8 @@ function renderFiles() {
 
   updateSummary();
   updateActionBar();
-  renderElsewhereBar();
   // Rows rebuilt under an open picker come back without its marks on them.
   if (S.pick.on) paintPick();
-}
-
-// renderElsewhereBar is the one decision a scan leaves to the user: a source
-// whose record points into another output folder is decrypted, but not where it
-// was asked to be, and the batch will skip it like any other finished file. The
-// bar counts them and offers to decrypt them here — a button rather than a
-// setting, so nothing has to be changed and changed back for a new folder.
-function renderElsewhereBar() {
-  const paths = (S.files || []).filter((f) => f.elsewhere).map((f) => f.path);
-  S.elsewhere = paths;
-  const bar = $("elsewhereBar");
-  // Hidden during a run: the batch in flight is the answer, and starting
-  // another from here would cancel it.
-  bar.hidden = paths.length === 0 || S.running;
-  if (bar.hidden) return;
-  $("elsewhereHint").textContent = t("source.redecryptHint", { n: paths.length });
 }
 
 // paintFileEmpty picks between the two things an empty list can mean. A scan
@@ -3129,7 +3125,6 @@ function updateActionBar() {
 }
 
 function renderRunBar() {
-  renderElsewhereBar();
   const bar = $("runBar");
   const count = $("runCount");
   const stage = $("runStage");
@@ -3254,9 +3249,37 @@ $("startBtn").addEventListener("click", async () => {
   // the setting on the server, which stays the one place that decides it.
   const modes = {};
   for (const p of paths) if (S.modes.has(p)) modes[p] = S.modes.get(p);
+
+  // "Ask every time": the question is about the rows that are already
+  // decrypted, and it has to be answered before the batch starts. The answer
+  // applies to this batch only — storing it would turn the question into the
+  // setting it is meant to keep out of the way.
+  let existing = null;
+  if (Number(S.cfg.existing) === 3) {
+    const done = paths.filter((p) => {
+      const f = (S.files || []).find((x) => x.path === p);
+      return !!(f && f.state === "done");
+    });
+    if (done.length) {
+      const ans = await openDialog({
+        title: t("ask.existingTitle"),
+        body: t("ask.existingBody", { n: done.length }),
+        choices: [
+          { label: t("settings.existingSkip"), value: 0 },
+          { label: t("settings.existingOverwrite"), value: 1 },
+          { label: t("settings.existingKeep"), value: 2 },
+        ],
+      });
+      if (ans === null || ans === undefined) return;
+      existing = ans;
+    }
+  }
+
   $("startBtn").disabled = true;
   try {
-    const r = await post("/api/start", { paths: paths, modes: modes });
+    const body = { paths: paths, modes: modes };
+    if (existing !== null) body.existing = existing;
+    const r = await post("/api/start", body);
     toast(t("run.started", { n: r.queued }));
   } catch (err) {
     toast(t("run.startFailed", { msg: err.message }), "err");
@@ -3275,17 +3298,18 @@ $("stopBtn").addEventListener("click", async () => {
   }
 });
 
-// The offer bar's action: decrypt the files whose record points into another
-// output folder into the one set now. force is the whole point — without it the
-// batch would skip exactly the files this button was pressed for.
-$("elsewhereBtn").addEventListener("click", async () => {
-  const paths = (S.elsewhere || []).slice();
-  if (!paths.length || S.running) return;
-  const btn = $("elsewhereBtn");
+// The settings page's button: one forced batch for the files whose record points
+// into another output folder, converted into the folder set now. force is the
+// whole point — without it the batch would skip exactly the files this button
+// was pressed for. It lives in the settings, next to the setting it is the
+// one-off exception to; the convert page never starts it on its own.
+$("redecryptBtn").addEventListener("click", async () => {
+  const btn = $("redecryptBtn");
   btn.disabled = true;
   try {
-    const r = await post("/api/start", { paths: paths, force: true });
-    toast(t("source.redecryptStarted", { n: r.queued }));
+    const r = await post("/api/redecrypt", {});
+    if (r.queued > 0) toast(t("settings.redecryptStarted", { n: r.queued }));
+    else toast(t("settings.redecryptNone"));
   } catch (err) {
     toast(t("run.startFailed", { msg: err.message }), "err");
   } finally {

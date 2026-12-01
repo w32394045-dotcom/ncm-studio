@@ -135,6 +135,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/config", s.handleConfig)
 	mux.HandleFunc("GET /api/files", s.handleFiles)
 	mux.HandleFunc("POST /api/start", s.handleStart)
+	// The settings page's "decrypt again into this folder" button: one batch
+	// built from the records that point somewhere else.
+	mux.HandleFunc("POST /api/redecrypt", s.handleRedecrypt)
 	mux.HandleFunc("POST /api/cancel", s.handleCancel)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 
@@ -553,11 +556,16 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		// integer the settings use; see applyModes.
 		Modes map[string]int `json:"modes"`
 		// Force decrypts files that already have an output anyway. It is what
-		// the page's "decrypt again here" action sends: a record pointing into
-		// another output folder is not a reason to skip, and the user pressing
-		// that button has already decided. It stays per-batch on purpose — the
-		// setting that changes every run is store.ExistingMode.
+		// the settings page's "decrypt again into this folder" action sends: a
+		// record pointing into another output folder is not a reason to skip,
+		// and the user pressing that button has already decided. It stays
+		// per-batch on purpose — the setting that changes every run is
+		// store.ExistingMode.
 		Force bool `json:"force"`
+		// Existing is the answer to the "ask every time" setting: which of skip,
+		// overwrite or keep applies to this batch. Absent means "use the
+		// setting", which is also what a batch whose answer was cancelled gets.
+		Existing *int `json:"existing"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON: %v", err)
@@ -594,13 +602,26 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The answer to the "ask every time" question, if the page collected one. A
+	// number this build does not know is dropped rather than obeyed, and "ask"
+	// itself is not an answer: a batch cannot ask.
+	var existing *int
+	if req.Existing != nil {
+		if m := store.ExistingMode(*req.Existing); m.Valid() && m != store.ExistingAsk {
+			v := int(m)
+			existing = &v
+		}
+	}
+
 	items := make([]*job.Item, 0, len(paths))
 	for _, p := range paths {
 		abs, err := filepath.Abs(p)
 		if err != nil {
 			continue
 		}
-		items = append(items, &job.Item{ID: abs, Path: abs, Name: filepath.Base(abs), Force: req.Force})
+		items = append(items, &job.Item{
+			ID: abs, Path: abs, Name: filepath.Base(abs), Force: req.Force, ExistingMode: existing,
+		})
 	}
 	applyModes(items, req.Modes)
 	if len(items) == 0 {
@@ -610,6 +631,64 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 
 	s.pool.Start(items)
 	log.Printf("started a batch of %d file(s)", len(items))
+	writeJSON(w, http.StatusOK, map[string]int{"queued": len(items)})
+}
+
+// handleRedecrypt starts one forced batch for every source whose record points
+// into another output folder.
+//
+// It is the settings page's button, and the answer to "I changed the output
+// folder, pressed start, and nothing happened": those files really are
+// decrypted, just not here, and the record says where. Sources already in the
+// output folder are left alone and sources that were never decrypted are the
+// start button's business, not this one's. The size filter applies, because this
+// must convert exactly what the file list would have offered.
+func (s *Server) handleRedecrypt(w http.ResponseWriter, r *http.Request) {
+	cfg := s.store.Config()
+	found, err := scanNCM(cfg.Dir, true)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	minFilter := s.store.ScanFilter()
+
+	items := make([]*job.Item, 0, len(found))
+	for _, p := range found {
+		fi, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if ok, _ := minFilter(p, fi.Size()); !ok {
+			continue
+		}
+		hash, err := s.store.FingerprintCached(p)
+		if err != nil {
+			continue
+		}
+		rec, ok := s.store.Lookup(hash)
+		if !ok || !s.store.AlreadyDone(hash) {
+			continue
+		}
+		if store.SameDir(filepath.Dir(rec.OutputPath), cfg.Output) {
+			continue
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			continue
+		}
+		items = append(items, &job.Item{ID: abs, Path: abs, Name: filepath.Base(abs), Force: true})
+	}
+	// The walk hashed what it had to; write that out once rather than per file.
+	if err := s.store.Flush(); err != nil {
+		log.Printf("save hash cache: %v", err)
+	}
+
+	if len(items) == 0 {
+		writeJSON(w, http.StatusOK, map[string]int{"queued": 0})
+		return
+	}
+	s.pool.Start(items)
+	log.Printf("re-decrypting %d file(s) into %s", len(items), cfg.Output)
 	writeJSON(w, http.StatusOK, map[string]int{"queued": len(items)})
 }
 

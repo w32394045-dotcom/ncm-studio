@@ -118,6 +118,27 @@ func TestShouldDecryptFollowsTheExistingSetting(t *testing.T) {
 		}
 	}
 
+	// "Ask every time" is a question, not a mode: a batch that reached a
+	// processor without an answer does nothing rather than choosing.
+	if err := st.Patch([]byte(fmt.Sprintf(`{"existing":%d}`, int(ExistingAsk)))); err != nil {
+		t.Fatal(err)
+	}
+	if st.ShouldDecrypt(hash) {
+		t.Error("ask decrypted a file without waiting for an answer")
+	}
+	// The page's answer is per batch, and it is what ShouldDecryptWith takes.
+	for _, mode := range []ExistingMode{ExistingOverwrite, ExistingKeep} {
+		if !st.ShouldDecryptWith(hash, mode) {
+			t.Errorf("a batch answer of %d did not decrypt", int(mode))
+		}
+	}
+	if st.ShouldDecryptWith(hash, ExistingSkip) {
+		t.Error("a batch answer of skip decrypted anyway")
+	}
+	if st.ShouldDecryptWith(hash, ExistingAsk) {
+		t.Error("an unanswered batch decrypted anyway")
+	}
+
 	// Back to skip; then a deleted output re-queues the track whichever mode is
 	// set, because there is no copy to leave alone any more.
 	if err := st.Patch([]byte(`{"existing":0}`)); err != nil {
