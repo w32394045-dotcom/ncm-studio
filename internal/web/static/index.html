@@ -4118,7 +4118,18 @@ function lyricStateText(job, e) {
   if (job) {
     switch (job.state) {
       case "running": return t("stage." + (job.stage || "start"));
-      case "done": return job.lyrics === "none" ? t("lyrics.none") : t("lyrics.ok");
+      case "done": {
+        // A done row is not always "lyrics written": the match may have been
+        // written without them (the catalogue has none for this track), or it
+        // may have been settled by the catalogue's ordering rather than by a
+        // unique result. Both are worth saying — a row that only ever says
+        // "no lyrics" reads as if the batch did nothing at all.
+        const why = reasonText(job.reason);
+        if (job.lyrics === "none") {
+          return t("lyrics.none") + (job.tags ? " · " + t("lyrics.tagsWritten") : "");
+        }
+        return why ? t("lyrics.ok") + " · " + why : t("lyrics.ok");
+      }
       case "failed": return job.error || t("state.failed");
       case "review": return t("state.review");
       case "skipped": return reasonText(job.reason) || t("state.skipped");
@@ -4316,6 +4327,7 @@ async function applyLyric(path, c) {
     const prev = L.jobs.get(path) || { id: path, path: path, name: baseName(path) };
     L.jobs.set(path, Object.assign({}, prev, {
       state: "done", musicId: c.musicId, lyrics: out.lyrics || "ok",
+      tags: !!out.tags,
       lrc: out.lrc || "", reason: "", candidates: null, error: "",
     }));
     const e = L.byPath.get(path);

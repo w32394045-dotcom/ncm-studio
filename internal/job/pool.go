@@ -76,7 +76,13 @@ type Item struct {
 	LRC    string `json:"lrc,omitempty"` // sidecar .lrc, when one was written
 	Error  string `json:"error,omitempty"`
 	Lyrics string `json:"lyrics,omitempty"` // "", "ok", "none", "failed"
-	Warn   string `json:"warn,omitempty"`
+	// Tags says the file was rewritten to carry its identity — id, title,
+	// artists, album — even though the catalogue had no lyrics for it. The row
+	// needs both facts: the lyrics column stays "none", and a user who sees a
+	// file being tagged after a batch of no-lyrics tracks should not think
+	// nothing happened.
+	Tags bool   `json:"tags,omitempty"`
+	Warn string `json:"warn,omitempty"`
 	// Removed says the source file was deleted as part of the run, which the
 	// settings can ask for once its output is written. The row says so rather
 	// than silently outliving the file it describes.
@@ -101,6 +107,9 @@ type Result struct {
 	LRC      string
 	Lyrics   string
 	Warnings []string
+	// Tags says the file was rewritten to carry its identity even though no
+	// lyrics were available; see Item.Tags.
+	Tags bool
 	// Removed says the source file was deleted as part of this item's work.
 	Removed bool
 	// Cached says the work was already done and this run only recognised it.
@@ -260,6 +269,7 @@ func (p *Pool) Start(items []*Item) {
 		it.State = Pending
 		it.Done, it.Total, it.Error, it.Stage = 0, 0, "", ""
 		it.Output, it.LRC, it.Lyrics, it.Warn = "", "", "", ""
+		it.Tags = false
 		it.Removed, it.Cached = false, false
 		// The per-run answers are cleared; the per-file inputs — Path, Name,
 		// LyricsMode, HasLyrics — are what the caller queued and must survive.
@@ -424,6 +434,7 @@ func (p *Pool) worker(ctx context.Context, queue <-chan *Item) {
 				i.Output = res.Output
 				i.LRC = res.LRC
 				i.Lyrics = res.Lyrics
+				i.Tags = res.Tags
 				i.MusicID = res.MusicID
 				i.Reason = res.Reason
 				i.Candidates = res.Candidates

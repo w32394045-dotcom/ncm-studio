@@ -87,6 +87,16 @@ node tools/check-static.cjs
   这条"能确认才写"是 lyrics / 封面补全 / 封面搜索三个入口共用的线。
 - 那次搜索的候选池由 `lyric.SearchPool` 提供，补歌词（`backfill`）和解密（`pipeline`）
   都调它：两处各写一份，就会有两套去重和"第一个查询有结果就不再问第二个"的规则。
+- **「这首歌没有歌词」不是「什么都没学到」。** 接口回 `uncollected`／空歌词时，补歌词走
+  `backfill.writeCredit` → `tag.SetCredit`，把匹配到的 `musicId`、歌名、歌手、专辑写进文件，
+  只是没有歌词。以前这里直接返回，于是同一张专辑里有歌词的几首写着专辑名、没歌词的全空着。
+  注意**不要**用空 `Lyrics` 调 `SetLyrics` 来实现这件事：空时间轴的含义是「这个文件没有
+  歌词」，它会真把已有的歌词清掉；`SetCredit`（`setTags` 的 `nil` 时间轴）才是只写身份。
+- **完全并列的两笔搜索结果按搜索排序取第一笔**，这是唯一一处不等人确认的写入（`lyric.Decide`
+  的 tie 分支）。理由：分数相等意味着标题、歌手、版本、时长全一样，区别只是同一段录音挂在
+  原始专辑还是再版／精选集上——录音和歌词都一样，而拒绝会让这个文件的 ID 和专辑永远是空的
+  （实测一个 12 首的专辑因此只有 5 首写了专辑名）。`Decision.Tie` 告诉调用方这次是排序决定
+  的，两个入口（`backfill` 的 Result.Reason、`pipeline` 的 Warnings）都把它写进这一行。
 - **搜索接口有两个，不能只认一个。** 网页版 `/api/search/get/web` 在代理/境外出口下会回
   `{"result":"<十六进制>","abroad":true}`（加密成一段读不懂的字符串），于是所有按名称搜索
   都变成 "search is unavailable"。`doSearch` 只在「回包不是歌曲列表」时才改用旧接口

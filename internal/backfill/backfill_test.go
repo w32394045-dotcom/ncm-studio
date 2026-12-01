@@ -526,6 +526,64 @@ func TestBackfillReportsATrackWithNoLyricsAsAnAnswer(t *testing.T) {
 	}
 }
 
+// TestBackfillWritesTheMatchEvenWithoutLyrics is the fix for the album that
+// arrived half tagged. A track the catalogue has no lyrics for used to leave the
+// file exactly as it was: matched, but with no id and no album written, while
+// the tracks in the same album that did have lyrics got both. One album on disk
+// then looked like several in a player.
+func TestBackfillWritesTheMatchEvenWithoutLyrics(t *testing.T) {
+	h := newHarness(t, store.LyricsEmbed)
+	// The catalogue knows this track and carries no lyrics for it.
+	h.cat.lyric = `{"code":200,"lrc":{"lyric":""},"uncollected":true}`
+
+	// No id and no album: the two things the match can supply.
+	path := h.flac(t, himegotoName, &tag.Tags{
+		Title:   himegotoTitle,
+		Artists: []string{"高野麻里佳", "石原夏織", "金元寿子", "津田美波"},
+	})
+
+	res := run(t, h, &job.Item{ID: "a", Path: path, Name: himegotoName})
+	if res.State != "" && res.State != job.Done {
+		t.Fatalf("state = %q (%s), want done", res.State, res.Reason)
+	}
+	if res.Lyrics != "none" {
+		t.Errorf("lyrics = %q, want none", res.Lyrics)
+	}
+	if !res.Tags {
+		t.Error("the match was not written even though the file was missing its id and album")
+	}
+	if res.MusicID != himegotoID {
+		t.Errorf("music id = %d, want %d", res.MusicID, himegotoID)
+	}
+
+	after, err := tag.Inspect(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.MusicID != himegotoID {
+		t.Errorf("file music id = %d, want %d", after.MusicID, himegotoID)
+	}
+	if after.Album != "ひめごと*クライシスターズ" {
+		t.Errorf("album = %q, want the one the match named", after.Album)
+	}
+	if after.HasLyrics() {
+		t.Error("lyrics were written out of nothing")
+	}
+	if res.Reason != "this track has no lyrics" {
+		t.Errorf("reason = %q, want the row to say why the lyrics are missing", res.Reason)
+	}
+
+	// The next pass has nothing left to write, and must not copy the file again.
+	before := fileBytes(t, path)
+	again := run(t, h, &job.Item{ID: "a", Path: path, Name: himegotoName})
+	if again.Tags {
+		t.Error("a second run rewrote a file that already carried the match")
+	}
+	if !equalBytes(before, fileBytes(t, path)) {
+		t.Error("a second run changed the file")
+	}
+}
+
 // TestSearchUnavailableFailsTheItem: an endpoint that has stopped answering is
 // not "no such song", and the difference has to reach the user.
 func TestSearchUnavailableFailsTheItem(t *testing.T) {

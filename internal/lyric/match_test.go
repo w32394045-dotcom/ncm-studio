@@ -212,23 +212,51 @@ func TestDecideRefusesWhatItCannotConfirm(t *testing.T) {
 	}
 }
 
-// TestDecideRefusesATie covers the one thing a threshold cannot settle: two
-// different recordings that agree equally well. Writing either is a coin flip.
-func TestDecideRefusesATie(t *testing.T) {
+// TestDecideSettlesATieByCatalogueOrder covers the one case a score cannot
+// settle: two releases of the same recording that agree on everything it looks
+// at. The recording is not in doubt — the lyrics and the length are the same
+// either way — so refusing used to leave such a file with no id and no album at
+// all, which is how one album ended up half tagged. The catalogue's own ranking
+// decides, and the decision says that is what happened.
+func TestDecideSettlesATieByCatalogueOrder(t *testing.T) {
 	q := Query{Artists: []string{"A"}, Title: "Song"}
 	cands := []Candidate{
-		{MusicID: 1, Name: "Song", Artists: []string{"A"}, DurationMS: 200000},
-		{MusicID: 2, Name: "Song", Artists: []string{"A"}, DurationMS: 200000},
+		{MusicID: 1, Name: "Song", Artists: []string{"A"}, Album: "Original Album", DurationMS: 200000},
+		{MusicID: 2, Name: "Song", Artists: []string{"A"}, Album: "A Reissue", DurationMS: 200000},
 	}
 	d := Decide(q, cands, 200*time.Second, false)
 	if !d.Found {
 		t.Fatal("no match found")
 	}
-	if d.Auto {
-		t.Error("a tie between two songs was applied without asking")
+	if !d.Auto {
+		t.Errorf("a tie was refused (reason %q), want it settled", d.Reason)
 	}
-	if !strings.Contains(d.Reason, "same") {
-		t.Errorf("reason = %q, want it to mention the tie", d.Reason)
+	if !d.Tie {
+		t.Error("Tie = false, want the caller to be told the ordering decided it")
+	}
+	if d.Best.MusicID != 1 {
+		t.Errorf("best = %d, want the first-ranked 1", d.Best.MusicID)
+	}
+}
+
+// TestDecideRefusesWithoutATie is the other half of the rule: only an exact tie
+// is settled this way. A track that merely looks similar still needs a human.
+func TestDecideRefusesWithoutATie(t *testing.T) {
+	q := Query{Artists: []string{"A"}, Title: "Song"}
+	cands := []Candidate{
+		// The same title, but the length rules out the second one.
+		{MusicID: 1, Name: "Song", Artists: []string{"A"}, DurationMS: 200000},
+		{MusicID: 2, Name: "Song", Artists: []string{"A"}, DurationMS: 260000},
+	}
+	d := Decide(q, cands, 200*time.Second, false)
+	if !d.Found || !d.Auto {
+		t.Fatalf("a clearly better candidate was refused: %+v", d)
+	}
+	if d.Tie {
+		t.Error("Tie = true, want only an exact tie to be reported as one")
+	}
+	if d.Best.MusicID != 1 {
+		t.Errorf("best = %d, want 1", d.Best.MusicID)
 	}
 }
 

@@ -515,6 +515,87 @@ func TestSetLyricsFillsInAMissingName(t *testing.T) {
 	}
 }
 
+// TestSetCreditWritesIdentityAndKeepsLyrics is the writer behind "matched, but
+// the catalogue has no lyrics for this track": the id and the names the match
+// established have to land in the file, and the lyrics already in it have to
+// come out untouched. Writing the same credit through SetLyrics would have
+// erased them — an empty timeline there means "this file has no lyrics".
+func TestSetCreditWritesIdentityAndKeepsLyrics(t *testing.T) {
+	credit := Credit{
+		MusicID: 1461530,
+		Title:   "The Four Seasons, Violin Concerto in E Major, Op. 8 No. 1, RV 269: I. Allegro",
+		Artists: []string{"Anne-Sophie Mutter", "Herbert von Karajan"},
+		Album:   "Vivaldi: Die vier Jahreszeiten",
+	}
+
+	for name, build := range map[string]func(*testing.T, bool) string{
+		"flac": namelessFLAC,
+		"mp3":  namelessMP3,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := build(t, false)
+			before, err := Inspect(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !before.HasLyrics() {
+				t.Fatal("the fixture has no lyrics to preserve")
+			}
+
+			if err := SetCredit(path, credit, nil); err != nil {
+				t.Fatalf("SetCredit: %v", err)
+			}
+
+			after, err := Inspect(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.MusicID != credit.MusicID {
+				t.Errorf("music id = %d, want %d", after.MusicID, credit.MusicID)
+			}
+			if after.Album != credit.Album {
+				t.Errorf("album = %q, want %q", after.Album, credit.Album)
+			}
+			if after.Title != credit.Title {
+				t.Errorf("title = %q, want the credit's", after.Title)
+			}
+			if strings.Join(after.Artists, ", ") != strings.Join(credit.Artists, ", ") {
+				t.Errorf("artists = %v, want the credit's", after.Artists)
+			}
+			// The whole point: the lyrics this file already had are still there.
+			if !after.Lyrics.Equal(before.Lyrics) {
+				t.Errorf("the lyrics changed: %+v -> %+v", before.Lyrics, after.Lyrics)
+			}
+			if credit.Fills(after) {
+				t.Error("the credit still claims to fill something after the write")
+			}
+
+			// A second pass has nothing left to say, so it must not copy the
+			// track again.
+			beforeBytes, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := SetCredit(path, Credit{MusicID: credit.MusicID}, nil); err != nil {
+				t.Fatalf("second SetCredit: %v", err)
+			}
+			afterBytes, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(beforeBytes, afterBytes) {
+				t.Error("an id-only credit rewrote a file that already carried it")
+			}
+		})
+	}
+
+	// A credit with nothing in it is refused, not written.
+	empty := flacFixture(t, sampleTags(), audioPayload()[:512])
+	if err := SetCredit(empty, Credit{}, nil); err == nil {
+		t.Error("SetCredit accepted a credit that says nothing")
+	}
+}
+
 // TestCreditFillsOnlyWhatIsMissing pins the predicate itself, since it decides
 // both whether a write happens at all and whether the next pass can skip it.
 func TestCreditFillsOnlyWhatIsMissing(t *testing.T) {

@@ -325,6 +325,9 @@ type Decision struct {
 	// a confirmation not because the match is bad but because the lyrics it
 	// would fetch are, for that file, wrong.
 	Instrumental bool
+	// Tie records that another release of this exact recording scored the same
+	// and the catalogue's own ordering decided between them; see Decide.
+	Tie bool
 }
 
 // autoScore is the bar for writing without asking. Title and artist together
@@ -338,6 +341,11 @@ const autoScore = 7
 // to confirm with one tap. Refusing to guess is the point: lyrics written into
 // a file are the ones its owner will see, and a plausible wrong match is worse
 // than a question.
+//
+// The one case that is decided unasked is a tie — two releases of the same
+// recording, identical in every field the score looks at. There the recording
+// is not in doubt, only which release to name, and the catalogue's own ordering
+// is the tie-break; see the case for it below.
 func Decide(q Query, cands []Candidate, fileDuration time.Duration, instrumental bool) Decision {
 	d := Decision{Instrumental: instrumental}
 
@@ -355,8 +363,9 @@ func Decide(q Query, cands []Candidate, fileDuration time.Duration, instrumental
 		return d
 	}
 
-	// Two candidates scored alike is a coin flip between two different
-	// recordings, which is exactly the case a threshold cannot settle.
+	// Two candidates scoring alike is a coin flip between which release a file
+	// came from, not between which track it is: the fields that would tell two
+	// recordings apart have already agreed, or the scores would not be equal.
 	ties := 0
 	for _, c := range cands {
 		if s := Score(q, c, fileDuration); s.Score == d.Best.Score && s.MusicID != d.Best.MusicID {
@@ -376,7 +385,21 @@ func Decide(q Query, cands []Candidate, fileDuration time.Duration, instrumental
 	case d.Best.Score < autoScore:
 		d.Reason = "not enough agrees to be sure"
 	case ties > 0:
-		d.Reason = "another version scored the same"
+		// Two candidates scored exactly alike: the same title, artists, version
+		// and length. What the score cannot tell apart is which *release* the
+		// file came from — the original album, or a compilation that reissued
+		// the same recording. The recording itself, and with it the lyrics and
+		// the length, is the same either way.
+		//
+		// Refusing here cost more than it saved. A library tagged in one pass
+		// ended up with half an album carrying its album tag and the other half
+		// blank, because exactly the tracks whose search returned both the
+		// album and its reissue were the ones left unwritten. The catalogue's
+		// own ordering breaks the tie — it ranks the release it considers
+		// canonical first — and Tie tells the caller that this, rather than a
+		// unanimous match, is what decided.
+		d.Tie = true
+		d.Auto = true
 	default:
 		d.Auto = true
 	}

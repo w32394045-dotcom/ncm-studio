@@ -117,7 +117,33 @@ func (c Credit) hasName() bool {
 // the temporary has been removed and leaves a .part beside the user's audio.
 func SetLyrics(path string, l Lyrics, credit Credit, onProgress ProgressFunc) (err error) {
 	l = l.filled()
-	if l.Empty() && !credit.hasName() {
+	return setTags(path, &l, credit, onProgress)
+}
+
+// SetCredit writes what a confirmed match knows about a track — its id, and the
+// title, artists and album the file was missing — and leaves its lyrics exactly
+// as they are.
+//
+// It exists for the track the catalogue has no lyrics for. The match is still
+// worth writing: a player names and looks a track up by its tags, and every
+// later feature here (the info page, the cover editor, the next backfill) works
+// from the id, so "matched, but no lyrics in the catalogue" must not mean
+// "learned nothing". Passing an empty timeline to SetLyrics used to look like
+// the only way to write just the credit, and it is not a safe one: an empty
+// timeline means "this file has no lyrics", so a file that had them would lose
+// them inside a hundred-megabyte rewrite.
+func SetCredit(path string, credit Credit, onProgress ProgressFunc) (err error) {
+	return setTags(path, nil, credit, onProgress)
+}
+
+// setTags is the one rewrite behind both writers. A nil timeline means the
+// lyrics already in the file are carried through untouched.
+func setTags(path string, l *Lyrics, credit Credit, onProgress ProgressFunc) (err error) {
+	if l == nil {
+		if credit.MusicID == 0 && !credit.hasName() {
+			return errors.New("tag: nothing to write")
+		}
+	} else if l.Empty() && !credit.hasName() {
 		// A write with neither lyrics nor a name would rewrite the whole file
 		// to say nothing at all.
 		return errors.New("tag: no lyrics to write")
@@ -212,6 +238,13 @@ func applyLyrics(c *vorbisComments, l Lyrics, credit Credit) {
 		c.set("LYRICS_TRANSLATION_SOURCE", l.TranslationSource)
 		c.set("LYRICS_TRANSLATION_MODEL", l.TranslationModel)
 	}
+	applyCredit(c, credit)
+}
+
+// applyCredit fills in the identity a confirmed match established, without
+// touching the lyrics keys: see Credit, and SetCredit for when it is the only
+// thing being written.
+func applyCredit(c *vorbisComments, credit Credit) {
 	if credit.MusicID != 0 {
 		c.set("NETEASE_MUSIC_ID", strconv.FormatInt(credit.MusicID, 10))
 	}
@@ -241,7 +274,7 @@ func applyLyrics(c *vorbisComments, l Lyrics, credit Credit) {
 	}
 }
 
-func rewriteFLACLyrics(src, dst *os.File, l Lyrics, credit Credit, total int64, onProgress ProgressFunc) error {
+func rewriteFLACLyrics(src, dst *os.File, l *Lyrics, credit Credit, total int64, onProgress ProgressFunc) error {
 	// The picture is not read into memory here: it is neither edited nor
 	// examined by this function, and on a file with a megabyte of embedded art
 	// that is a megabyte of copying per track. What it does need is the block
@@ -271,7 +304,11 @@ func rewriteFLACLyrics(src, dst *os.File, l Lyrics, credit Credit, total int64, 
 		}
 		out = append(out, b)
 	}
-	applyLyrics(comments, l, credit)
+	if l != nil {
+		applyLyrics(comments, *l, credit)
+	} else {
+		applyCredit(comments, credit)
+	}
 
 	block := flacBlock{Type: blockVorbisComment, Data: comments.marshal()}
 	if !replaced {
@@ -332,7 +369,7 @@ func writeBlockFrom(dst, src *os.File, b flacBlock, isLast bool) error {
 	return writeBlock(dst, b.Type, b.Data, isLast)
 }
 
-func rewriteMP3Lyrics(src, dst *os.File, head []byte, l Lyrics, credit Credit, total int64, onProgress ProgressFunc) error {
+func rewriteMP3Lyrics(src, dst *os.File, head []byte, l *Lyrics, credit Credit, total int64, onProgress ProgressFunc) error {
 	frames, tagSize, version, err := readID3Frames(src, head)
 	if err != nil {
 		return err
@@ -344,10 +381,11 @@ func rewriteMP3Lyrics(src, dst *os.File, head []byte, l Lyrics, credit Credit, t
 
 	// Drop the frames this rewrite owns and keep every other one verbatim,
 	// which is what preserves composer, album art and anything written by a
-	// different tagger.
+	// different tagger. A nil timeline owns no lyric frame: those are carried
+	// through like any other tag.
 	kept := make([]id3Frame, 0, len(frames)+5)
 	for _, fr := range frames {
-		if fr.ID == frameLyrics {
+		if l != nil && fr.ID == frameLyrics {
 			continue
 		}
 		if fr.ID == frameUserText {
@@ -362,7 +400,7 @@ func rewriteMP3Lyrics(src, dst *os.File, head []byte, l Lyrics, credit Credit, t
 					}
 					continue
 				}
-				if isLyricKey(desc) {
+				if l != nil && isLyricKey(desc) {
 					continue
 				}
 			}
@@ -395,25 +433,27 @@ func rewriteMP3Lyrics(src, dst *os.File, head []byte, l Lyrics, credit Credit, t
 	fill(frameArtists, strings.Join(credit.Artists, "; "))
 	fill(frameAlbum, credit.Album)
 
-	kept = append(kept, id3Frame{ID: frameLyrics, Body: usltFrame(l.Merged)})
 	add := func(desc, value string) {
 		if value != "" {
 			kept = append(kept, id3Frame{ID: frameUserText, Body: txxxFrame(desc, value)})
 		}
 	}
-	// The merged timeline goes in twice on purpose. USLT is the frame the
-	// specification defines for it, but players differ on where they look: the
-	// ones that ignore USLT read the LYRICS user-text frame, which is what the
-	// FLAC side has always written and what most taggers emit for MP3 too.
-	// Writing only USLT is a file whose lyrics half the players cannot see.
-	add("LYRICS", l.Merged)
-	add("UNSYNCEDLYRICS", l.Merged)
-	add("LYRICS_ORIGINAL", l.Original)
-	add("LYRICS_TRANSLATION", l.Translation)
-	add("LYRICS_ROMANIZATION", l.Romanization)
-	if l.Translation != "" {
-		add("LYRICS_TRANSLATION_SOURCE", l.TranslationSource)
-		add("LYRICS_TRANSLATION_MODEL", l.TranslationModel)
+	if l != nil {
+		kept = append(kept, id3Frame{ID: frameLyrics, Body: usltFrame(l.Merged)})
+		// The merged timeline goes in twice on purpose. USLT is the frame the
+		// specification defines for it, but players differ on where they look: the
+		// ones that ignore USLT read the LYRICS user-text frame, which is what the
+		// FLAC side has always written and what most taggers emit for MP3 too.
+		// Writing only USLT is a file whose lyrics half the players cannot see.
+		add("LYRICS", l.Merged)
+		add("UNSYNCEDLYRICS", l.Merged)
+		add("LYRICS_ORIGINAL", l.Original)
+		add("LYRICS_TRANSLATION", l.Translation)
+		add("LYRICS_ROMANIZATION", l.Romanization)
+		if l.Translation != "" {
+			add("LYRICS_TRANSLATION_SOURCE", l.TranslationSource)
+			add("LYRICS_TRANSLATION_MODEL", l.TranslationModel)
+		}
 	}
 	if credit.MusicID != 0 {
 		add("NETEASE_MUSIC_ID", strconv.FormatInt(credit.MusicID, 10))

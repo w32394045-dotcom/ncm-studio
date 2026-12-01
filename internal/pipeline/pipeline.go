@@ -311,7 +311,14 @@ func searchAndFill(ctx context.Context, client *lyric.Client, tags *tag.Tags, pk
 	if tags.Album == "" {
 		tags.Album = d.Best.Album
 	}
-	return d.Best.MusicID, nil
+	var warnings []string
+	if d.Tie {
+		// Not a failure: the recording was agreed on and only the release was
+		// ambiguous, so the first result named it. Said out loud because the
+		// album written here is one of two releases of the same recording.
+		warnings = append(warnings, "no song id; two releases of this recording scored the same, so the first search result was used")
+	}
+	return d.Best.MusicID, warnings
 }
 
 // outputPath picks the destination file name, preferring the track's own

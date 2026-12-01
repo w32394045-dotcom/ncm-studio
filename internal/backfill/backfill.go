@@ -89,6 +89,9 @@ func Processor(opts Options) job.Processor {
 		musicID := info.MusicID
 		credit := tag.Credit{MusicID: musicID}
 		var ranked []job.Match
+		// tie records that the match was settled by the catalogue's ordering
+		// rather than by a unique result; see lyric.Decide.
+		tie := false
 		if musicID > 0 && !named(info) {
 			// The id says which track this is, but the file does not carry the
 			// name itself — and a player that cannot name a track will not show
@@ -139,6 +142,7 @@ func Processor(opts Options) job.Processor {
 				}, nil
 			}
 			musicID = d.Best.MusicID
+			tie = d.Tie
 			credit = tag.Credit{
 				MusicID: musicID,
 				Title:   d.Best.Name,
@@ -151,29 +155,31 @@ func Processor(opts Options) job.Processor {
 		out, err := Apply(ctx, client, info, credit, mode, func(done, total int64) {
 			report("write", done, total)
 		})
-		if errors.Is(err, lyric.ErrNotFound) {
-			// The track exists and the catalogue simply has no lyrics for it.
-			// That is an answer, not a failure, and re-running must not retry it.
-			return job.Result{
-				State:      job.Done,
-				MusicID:    musicID,
-				Lyrics:     "none",
-				Reason:     "this track has no lyrics",
-				Candidates: ranked,
-			}, nil
-		}
 		if err != nil {
 			return job.Result{}, err
 		}
 
-		return job.Result{
+		res := job.Result{
 			State:      job.Done,
 			MusicID:    musicID,
 			Lyrics:     out.Lyrics,
+			Tags:       out.Tags,
 			LRC:        out.LRC,
 			Candidates: ranked,
 			Warnings:   out.Warnings,
-		}, nil
+		}
+		switch {
+		case out.Lyrics == "none":
+			// Said in the row's own words: the track is known and the catalogue
+			// has no lyrics for it, which is an answer rather than a failure.
+			res.Reason = "this track has no lyrics"
+		case tie:
+			// Two releases of the same recording scored alike and the catalogue's
+			// first result named the release. Said out loud because the album and
+			// the id written here are one of the two.
+			res.Reason = "another version scored the same"
+		}
+		return res, nil
 	}
 }
 
@@ -191,7 +197,11 @@ type Outcome struct {
 	// one on disk already said the same thing.
 	LRC string `json:"lrc,omitempty"`
 	// Lyrics is "ok" or "none".
-	Lyrics   string   `json:"lyrics"`
+	Lyrics string `json:"lyrics"`
+	// Tags reports that the file was rewritten to carry the id and the names a
+	// confirmed match established, even though there were no lyrics to write
+	// with them. The lyrics column still says "none"; this is the other half.
+	Tags     bool     `json:"tags,omitempty"`
 	Warnings []string `json:"warnings,omitempty"`
 }
 
@@ -200,10 +210,17 @@ type Outcome struct {
 // It is the single write path, shared by the batch and by a match the user
 // confirmed by hand, so that both honour the same mode, the same skip-what-is-
 // already-there rule, and the same idea of where a sidecar goes.
+//
+// A track the catalogue has no lyrics for still gets whatever the match
+// established written into it; see writeCredit. "No lyrics" is a property of
+// the track, not a reason to throw the match away.
 func Apply(ctx context.Context, client *lyric.Client, info *tag.AudioInfo, credit tag.Credit, mode store.LyricsMode, onProgress tag.ProgressFunc) (*Outcome, error) {
 	musicID := credit.MusicID
 	l, err := client.Fetch(ctx, musicID)
 	if err != nil {
+		if errors.Is(err, lyric.ErrNotFound) {
+			return writeCredit(info, credit, mode, onProgress)
+		}
 		return nil, err
 	}
 
@@ -214,6 +231,36 @@ func Apply(ctx context.Context, client *lyric.Client, info *tag.AudioInfo, credi
 		Romanization: l.Romanization,
 	}
 	return ApplyTimelines(info, credit, want, mode, onProgress)
+}
+
+// writeCredit writes the identity of a matched track into a file whose track the
+// catalogue carries no lyrics for.
+//
+// It exists because of what "no lyrics" used to cost. A file whose search
+// matched, but whose track has no lyrics, was left exactly as it was — no id, no
+// album, no title — so a classical or instrumental album ended up tagged in
+// pieces: the tracks that happened to have lyrics got everything, the rest got
+// nothing, and a library that was one album on disk looked like several in a
+// player. The match is the expensive part and it succeeded; the id and the
+// album are what every later feature here looks the file up by.
+//
+// The sidecar is deliberately not written: there are no words to put in it.
+func writeCredit(info *tag.AudioInfo, credit tag.Credit, mode store.LyricsMode, onProgress tag.ProgressFunc) (*Outcome, error) {
+	out := &Outcome{MusicID: credit.MusicID, Lyrics: "none"}
+	if credit.MusicID <= 0 || !pipeline.LyricsMode(mode).WantsEmbed() {
+		// The same rule the embedding path follows: a mode that leaves the
+		// audio file alone leaves it alone here too.
+		return out, nil
+	}
+	if info.MusicID == credit.MusicID && !credit.Fills(info) {
+		return out, nil
+	}
+	if err := tag.SetCredit(info.Path, credit, onProgress); err != nil {
+		return nil, fmt.Errorf("write tags: %w", err)
+	}
+	out.Tags = true
+	out.Warnings = append(out.Warnings, "the catalogue has no lyrics for this track; wrote its id and album")
+	return out, nil
 }
 
 // ApplyTimelines writes timelines that did not come from the catalogue — a

@@ -464,6 +464,65 @@ func TestProcessDoesNotGuessWhenTheNameSearchIsUnsure(t *testing.T) {
 	}
 }
 
+// TestProcessSettlesATieOnTheFirstSearchResult covers the album that used to
+// arrive half tagged: the same recording is on the original album and on a
+// reissue, both scored alike, and the old rule refused the match — so those
+// tracks got no id and no album while the rest of the album did. The recording
+// is not in doubt, only which release to name, and the catalogue's own ordering
+// decides; the file says so in its warnings.
+func TestProcessSettlesATieOnTheFirstSearchResult(t *testing.T) {
+	const tieReply = `{"code":200,"result":{"songCount":2,"songs":[
+	 {"id":1461530,"name":"The Four Seasons, Violin Concerto in E Major, Op. 8 No. 1, RV 269 SpringI. Allegro",
+	  "artists":[{"name":"Anne-Sophie Mutter"},{"name":"Herbert von Karajan"}],
+	  "album":{"name":"Vivaldi: Die vier Jahreszeiten"},"duration":198560},
+	 {"id":1926152035,"name":"The Four Seasons, Violin Concerto in E Major, Op. 8 No. 1, RV 269 SpringI. Allegro",
+	  "artists":[{"name":"Anne-Sophie Mutter"},{"name":"Herbert von Karajan"}],
+	  "album":{"name":"Sublime Mutter ! Concertos pour "},"duration":198560}]}}`
+	cat := &catalogue{search: tieReply, lyric: danzaLyricReply}
+	client := fakeLyricClient(t, cat)
+
+	dir := t.TempDir()
+	src := writeNCM(t, dir,
+		"Anne-Sophie Mutter,Herbert von Karajan - The Four Seasons, Violin Concerto in E Major, Op. 8 No. 1, RV 269 SpringI. Allegro.ncm",
+		coverArt(), flacPayload(), "")
+
+	res, err := Process(context.Background(), src, Options{
+		OutputDir: filepath.Join(dir, "out"),
+		Lyrics:    LyricsEmbed,
+		Client:    client,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+
+	if len(cat.searches()) == 0 {
+		t.Fatal("no by-name search was made")
+	}
+	if res.MusicID != 1461530 {
+		t.Errorf("res.MusicID = %d, want the first-ranked release 1461530", res.MusicID)
+	}
+	told := false
+	for _, w := range res.Warnings {
+		if strings.Contains(w, "two releases") {
+			told = true
+		}
+	}
+	if !told {
+		t.Errorf("warnings = %v, want the tie said out loud", res.Warnings)
+	}
+
+	info, err := tag.Inspect(res.OutputPath)
+	if err != nil {
+		t.Fatalf("Inspect output: %v", err)
+	}
+	if info.MusicID != 1461530 {
+		t.Errorf("id in file = %d, want the settled one", info.MusicID)
+	}
+	if info.Album != "Vivaldi: Die vier Jahreszeiten" {
+		t.Errorf("album = %q, want the first-ranked release's", info.Album)
+	}
+}
+
 // TestProcessUsesTheContainersIDWithoutSearching pins the old path unchanged: a
 // container that names its own track is taken at its word, so the lyrics are
 // fetched by id and the catalogue is never searched.

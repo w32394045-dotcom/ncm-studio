@@ -402,6 +402,7 @@ func (s *Server) handleLyricsApply(w http.ResponseWriter, r *http.Request) {
 	s.lyrics.Mutate(abs, func(it *job.Item) {
 		it.MusicID = req.MusicID
 		it.Lyrics = out.Lyrics
+		it.Tags = out.Tags
 		it.LRC = out.LRC
 		it.Reason = ""
 		it.Candidates = nil
