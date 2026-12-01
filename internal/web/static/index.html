@@ -375,6 +375,21 @@ main{ flex:1 1 auto; display:flex; flex-direction:column; }
   .pickbar .hint{ display:none; }
 }
 
+/* The offer bar: a source that is decrypted, but into another output folder, is
+   not something a batch will touch on its own. The action has to be visible and
+   one click, and it must not look like a state of the list. */
+.notice{
+  display:flex; align-items:center; gap:8px; flex-wrap:wrap;
+  padding:10px 16px;
+  font-size:13px;
+  background:var(--primary-weak);
+  border-bottom:1px solid var(--border);
+}
+.notice .hint{ color:var(--fg-soft); }
+@media (max-width:560px){
+  .notice .hint{ display:none; }
+}
+
 /* ── File list ──────────────────────────────────────────────────────────── */
 .filelist{ list-style:none; margin:0; padding:0; }
 .filelist:empty{ display:none; }
@@ -1184,6 +1199,18 @@ dialog.dlg-wide[open]{
         <button class="btn btn-sm btn-quiet" id="pickEnter" type="button" data-i18n="pick.enter"></button>
       </div>
 
+      <!-- Finished work that is not where it was asked to be: the record says
+           this source was decrypted, but into another output folder. Offered
+           rather than done — re-decrypting a library is the user's decision. -->
+      <div class="notice" id="elsewhereBar" hidden>
+        <svg class="icon icon-sm" aria-hidden="true"><use href="#i-refresh"/></svg>
+        <span class="hint" id="elsewhereHint"></span>
+        <span class="spacer"></span>
+        <button class="btn btn-sm" id="elsewhereBtn" type="button">
+          <span data-i18n="source.redecrypt"></span>
+        </button>
+      </div>
+
       <!-- The picker replaces the list's own controls rather than standing
            beside them, so there is never a moment where "delete" and "select
            all" are both on screen meaning different selections. -->
@@ -1704,6 +1731,42 @@ dialog.dlg-wide[open]{
           </div>
         </div>
 
+        <!-- What a re-run does with a `.ncm` that already has its output. The
+             default leaves it alone, which is what pressing start again on a
+             nearly finished library means; the other two are for runs that
+             deliberately want the work redone. A *new* output folder is the
+             convert page's own button, so this setting never has to be changed
+             and changed back for that. -->
+        <div class="setting">
+          <div class="field">
+            <span style="font-size:14px;font-weight:600" data-i18n="settings.existing"></span>
+            <div class="choice" role="radiogroup" id="existingChoice">
+              <label class="opt">
+                <input type="radio" name="existing" value="0">
+                <span class="opt-text">
+                  <span class="opt-title" data-i18n="settings.existingSkip"></span>
+                  <span class="opt-desc" data-i18n="settings.existingSkipDesc"></span>
+                </span>
+              </label>
+              <label class="opt">
+                <input type="radio" name="existing" value="1">
+                <span class="opt-text">
+                  <span class="opt-title" data-i18n="settings.existingOverwrite"></span>
+                  <span class="opt-desc" data-i18n="settings.existingOverwriteDesc"></span>
+                </span>
+              </label>
+              <label class="opt">
+                <input type="radio" name="existing" value="2">
+                <span class="opt-text">
+                  <span class="opt-title" data-i18n="settings.existingKeep"></span>
+                  <span class="opt-desc" data-i18n="settings.existingKeepDesc"></span>
+                </span>
+              </label>
+            </div>
+            <p class="hint" data-i18n="settings.existingHint"></p>
+          </div>
+        </div>
+
         <!-- Where the audio pages — lyrics, the lyric archive, translation,
              covers, info — look for files. Kept apart from the scan folder
              above, which is the .ncm a conversion reads: the decrypted audio
@@ -2136,7 +2199,7 @@ const S = {
   cfg: {
     dir: "", output: "", audioDir: "", workspace: "", workers: 3, lyrics: 2, lang: "",
     lrcOutput: "", lrcConflict: 0, aiTarget: "", aiProvider: "", aiModel: "",
-    aiTranslated: 0, lyricsSource: 0,
+    aiTranslated: 0, lyricsSource: 0, existing: 0,
     deleteSource: 0, initialized: false,
   },
   dict: {},
@@ -2144,6 +2207,9 @@ const S = {
   files: [],
   jobs: new Map(),      // path -> job item
   selected: new Set(),
+  // The paths whose record points into another output folder; see
+  // renderElsewhereBar. Kept here because the offer button reads it.
+  elsewhere: [],
   modes: new Map(),     // path -> landing override for this one file
   running: false,
   batch: { total: 0, done: 0 },
@@ -2677,6 +2743,9 @@ function syncSettings() {
   document.querySelectorAll('input[name="aiTranslated"]').forEach((r) => {
     r.checked = Number(r.value) === Number(S.cfg.aiTranslated || 0);
   });
+  document.querySelectorAll('input[name="existing"]').forEach((r) => {
+    r.checked = Number(r.value) === Number(S.cfg.existing || 0);
+  });
   $("setLang").value = S.lang;
 }
 
@@ -2750,8 +2819,25 @@ function renderFiles() {
 
   updateSummary();
   updateActionBar();
+  renderElsewhereBar();
   // Rows rebuilt under an open picker come back without its marks on them.
   if (S.pick.on) paintPick();
+}
+
+// renderElsewhereBar is the one decision a scan leaves to the user: a source
+// whose record points into another output folder is decrypted, but not where it
+// was asked to be, and the batch will skip it like any other finished file. The
+// bar counts them and offers to decrypt them here — a button rather than a
+// setting, so nothing has to be changed and changed back for a new folder.
+function renderElsewhereBar() {
+  const paths = (S.files || []).filter((f) => f.elsewhere).map((f) => f.path);
+  S.elsewhere = paths;
+  const bar = $("elsewhereBar");
+  // Hidden during a run: the batch in flight is the answer, and starting
+  // another from here would cancel it.
+  bar.hidden = paths.length === 0 || S.running;
+  if (bar.hidden) return;
+  $("elsewhereHint").textContent = t("source.redecryptHint", { n: paths.length });
 }
 
 // paintFileEmpty picks between the two things an empty list can mean. A scan
@@ -2856,9 +2942,21 @@ function sizeOf(path) {
 
 // patchRow updates only the parts of a row that changed, so a fast stream of
 // progress events never rebuilds the list or steals focus.
-function patchRow(path, info) {
+function patchRow(path, partial) {
   const li = S.rows.get(path);
   if (!li) return;
+
+  // A partial patch says what just changed; the scan entry fills in the rest,
+  // and it is the only place that knows a finished row's output was written into
+  // another folder.
+  const scanned = (S.files || []).find((x) => x.path === path) || null;
+  const info = Object.assign({
+    size: scanned ? scanned.size : 0,
+    done: !!(scanned && scanned.state === "done"),
+    output: scanned ? scanned.output : "",
+    skipped: scanned ? scanned.skipped : "",
+    elsewhere: !!(scanned && scanned.elsewhere),
+  }, partial || {});
 
   const job = jobFor(path);
   const cb = li.querySelector(".item-check");
@@ -2904,7 +3002,7 @@ function patchRow(path, info) {
     else if (job.state === "skipped") stageText = t("state.skipped");
     else stageText = t("state.pending");
   } else if (info.done) {
-    stageText = t("state.exists");
+    stageText = t("state.exists") + (info.elsewhere ? " · " + t("source.elsewhere") : "");
   } else if (info.skipped) {
     // Why this file is here and not offered. The server names the threshold,
     // so the row and the settings cannot describe it differently.
@@ -3031,6 +3129,7 @@ function updateActionBar() {
 }
 
 function renderRunBar() {
+  renderElsewhereBar();
   const bar = $("runBar");
   const count = $("runCount");
   const stage = $("runStage");
@@ -3173,6 +3272,24 @@ $("stopBtn").addEventListener("click", async () => {
     toast(err.message, "err");
   } finally {
     $("stopBtn").disabled = false;
+  }
+});
+
+// The offer bar's action: decrypt the files whose record points into another
+// output folder into the one set now. force is the whole point — without it the
+// batch would skip exactly the files this button was pressed for.
+$("elsewhereBtn").addEventListener("click", async () => {
+  const paths = (S.elsewhere || []).slice();
+  if (!paths.length || S.running) return;
+  const btn = $("elsewhereBtn");
+  btn.disabled = true;
+  try {
+    const r = await post("/api/start", { paths: paths, force: true });
+    toast(t("source.redecryptStarted", { n: r.queued }));
+  } catch (err) {
+    toast(t("run.startFailed", { msg: err.message }), "err");
+  } finally {
+    btn.disabled = false;
   }
 });
 
@@ -6713,6 +6830,14 @@ document.querySelectorAll('input[name="deleteSource"]').forEach((r) => {
 document.querySelectorAll('input[name="lyricSource"]').forEach((r) => {
   r.addEventListener("change", () => {
     if (r.checked) saveConfig({ lyricsSource: Number(r.value) });
+  });
+});
+// Changing this decides whether a row that is already decrypted is work again.
+// The rows themselves are not re-ticked here: a scan is what decides that, and
+// "全选" is one click for the run that has just become possible.
+document.querySelectorAll('input[name="existing"]').forEach((r) => {
+  r.addEventListener("change", () => {
+    if (r.checked) saveConfig({ existing: Number(r.value) });
   });
 });
 // The policy changes which rows are worth ticking, so both lists are told

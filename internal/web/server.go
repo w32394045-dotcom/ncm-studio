@@ -452,6 +452,11 @@ type fileEntry struct {
 	Size   int64  `json:"size"`
 	State  string `json:"state"` // "new" or "done"
 	Output string `json:"output,omitempty"`
+	// Elsewhere says this source was decrypted, but into a different output
+	// folder than the one set now: the row is done, it just is not here. The
+	// page turns that into the offer to decrypt it again in this folder, which
+	// is a decision the user makes rather than one a scan makes for them.
+	Elsewhere bool `json:"elsewhere,omitempty"`
 	// Skipped is why this file is here but will not be converted: today only
 	// "too small", which the settings decide. The row is listed rather than
 	// dropped so that a file the user is looking for cannot simply disappear —
@@ -470,6 +475,11 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	minFilter := s.store.ScanFilter()
+	// "Done" is a fact about the source, not about this folder: the record names
+	// where that run wrote. Where it differs from the output folder set now, the
+	// row says so (Elsewhere) and the page offers to decrypt it again here —
+	// that re-run is a decision, not something a scan should assume.
+	outDir := s.store.Config().Output
 
 	out := make([]fileEntry, 0, len(entries))
 	for _, e := range entries {
@@ -482,11 +492,10 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 			fe.Skipped = reason
 		}
 		if hash, err := s.store.FingerprintCached(e); err == nil {
-			if rec, ok := s.store.Lookup(hash); ok {
+			if rec, ok := s.store.Lookup(hash); ok && s.store.AlreadyDone(hash) {
 				fe.Output = rec.OutputPath
-				if s.store.AlreadyDone(hash) {
-					fe.State = "done"
-				}
+				fe.State = "done"
+				fe.Elsewhere = !store.SameDir(filepath.Dir(rec.OutputPath), outDir)
 			}
 		}
 		out = append(out, fe)
@@ -543,6 +552,12 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		// Modes overrides the lyrics landing for individual files, as the
 		// integer the settings use; see applyModes.
 		Modes map[string]int `json:"modes"`
+		// Force decrypts files that already have an output anyway. It is what
+		// the page's "decrypt again here" action sends: a record pointing into
+		// another output folder is not a reason to skip, and the user pressing
+		// that button has already decided. It stays per-batch on purpose — the
+		// setting that changes every run is store.ExistingMode.
+		Force bool `json:"force"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON: %v", err)
@@ -585,7 +600,7 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		items = append(items, &job.Item{ID: abs, Path: abs, Name: filepath.Base(abs)})
+		items = append(items, &job.Item{ID: abs, Path: abs, Name: filepath.Base(abs), Force: req.Force})
 	}
 	applyModes(items, req.Modes)
 	if len(items) == 0 {

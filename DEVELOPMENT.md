@@ -75,6 +75,15 @@ node tools/check-static.cjs
   而那正是「用默认值」的意思——这里错过一次，保存过的过滤设置每次启动都会被重置。
 - 目录扫描有两类结果：**过滤掉**（不列出）和**标记跳过**（列出但不能选）。
   音频列表用后者——一个文件无声消失比一个写着原因的灰行更难排查。
+- **解密记录是缓存，不是锁。** `store.AlreadyDone(hash)` 只回答「这个源还有没有一份输出」，
+  不看它在哪；要不要再解密由 `store.ShouldDecrypt(hash)` 按 `store.ExistingMode`（跳过 / 覆盖 /
+  保留旧的）决定，`job.Item.Force` 是「转换」页那个**「重新解密到这里」按钮**的一次性强制
+  （`/api/start` 的 `force`）。扫描时记录里的输出不在当前输出目录，`/api/files` 会带上
+  `elsewhere`，页面据此显示提示条和按钮。判断同一目录用 `store.SameDir`（先比
+  `filepath.Clean`，再退回 `os.SameFile`，把大小写和软链也算进去）。**不要**把「目录不同」
+  直接当成"未解密"：那样会把用户的「跳过」选择剥夺掉，一改输出目录就整批重来。
+  「覆盖」靠 `pipeline.Options.Overwrite`，「保留旧的」就是 `outputPath` 原来的编号逻辑
+  （`(1)`、`(2)`… 一直往后数）。
 - 写文件都是先写 `.part` 再改名，中途断电不会毁掉原文件。`tag.SetLyrics` 和
   `tag.SetCover` 都会先取**按路径的锁**（`lockRewrite`）：两者都以 `<path>.part`
   为中转，同路径并发写会互相覆盖，最后两个 rename 有一个必然失败。

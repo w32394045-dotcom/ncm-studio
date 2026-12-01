@@ -48,6 +48,11 @@ type Options struct {
 	Lyrics    LyricsMode
 	// Client fetches lyrics. When nil, lyrics are skipped regardless of mode.
 	Client *lyric.Client
+	// Overwrite replaces an output file that is already there. The zero value
+	// keeps it and numbers the new one beside it instead, which is what a second
+	// run over the same folder has always done: nothing it produced is ever
+	// silently lost.
+	Overwrite bool
 }
 
 // Progress reports how far a conversion has got.
@@ -340,6 +345,12 @@ func outputPath(c *ncm.Container, srcPath, format string, opts Options) (string,
 			return candidate, nil
 		}
 		return "", fmt.Errorf("inspect output path: %w", err)
+	}
+	if opts.Overwrite {
+		// Asked for on purpose, and the file is the same track: replacing it is
+		// the point. Everything else falls through to a numbered copy, because a
+		// name collision is usually two different recordings.
+		return candidate, nil
 	}
 
 	candidate = filepath.Join(opts.OutputDir, base+" (1)"+ext)

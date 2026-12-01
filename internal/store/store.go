@@ -141,6 +141,36 @@ const (
 // has to be caught before it reaches a prompt.
 func (a AIStyle) Valid() bool { return a >= AIStyleMeaning && a <= AIStyleLiteral }
 
+// ExistingMode is what a conversion does with a `.ncm` that was already
+// decrypted once.
+//
+// The record of a finished conversion is a cache, not a lock: the source is
+// still there, and a user may want it decrypted again — because the output was
+// written somewhere they no longer want, because they changed the lyrics
+// setting, or because they want a second copy beside the first. Which of those a
+// run should do is this setting; the page also offers a one-off "decrypt again
+// here" button for the case where the output simply lives in another folder.
+type ExistingMode int
+
+const (
+	// ExistingSkip leaves a source that already has its output alone. It is the
+	// zero value because skipping is what a re-run over a finished library has
+	// always done, and most re-runs are exactly that.
+	ExistingSkip ExistingMode = iota
+	// ExistingOverwrite decrypts the source again and replaces the output file
+	// that is there.
+	ExistingOverwrite
+	// ExistingKeep decrypts again beside the existing file, numbered "name
+	// (1).flac", "name (2).flac" and so on, so nothing old is lost. The
+	// numbering is the pipeline's, and it keeps counting past (1) exactly
+	// because a user who runs three times gets three copies rather than one
+	// overwritten twice.
+	ExistingKeep
+)
+
+// Valid reports whether a mode is one this build knows.
+func (m ExistingMode) Valid() bool { return m >= ExistingSkip && m <= ExistingKeep }
+
 // Config is the subset of settings the web UI can change. Address and port
 // stay on the command line, since changing them would need a restart anyway.
 //
@@ -176,6 +206,10 @@ type Config struct {
 	// LRCConflict is what the .lrc page does when what it is writing over says
 	// something else.
 	LRCConflict Conflict `json:"lrcConflict"`
+	// Existing is what a conversion does with a .ncm that was already decrypted
+	// once: skip it, overwrite its output, or keep both under a numbered name.
+	// See ExistingMode.
+	Existing ExistingMode `json:"existing"`
 
 	// AITarget is the language translations are written into, named the way a
 	// person would name it. The provider and model are the last ones chosen;
@@ -577,6 +611,18 @@ func (s *Store) Patch(raw []byte) error {
 			s.config.AIStyle = v
 		}
 	}
+	if raw, ok := fields["existing"]; ok {
+		var v ExistingMode
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return fmt.Errorf("existing: %w", err)
+		}
+		// Dropped rather than stored, for the same reason as aiStyle: an
+		// unknown mode would leave the batch using whichever branch it fell
+		// through to, and the user never chose that.
+		if v.Valid() {
+			s.config.Existing = v
+		}
+	}
 	return s.saveLocked()
 }
 
@@ -611,10 +657,16 @@ func (s *Store) Lookup(hash string) (Record, bool) {
 	return r, ok
 }
 
-// AlreadyDone reports whether a source file has been decrypted into a file
-// that still exists. A record whose output has since been deleted does not
-// count, so removing an output re-queues the track instead of silently
-// skipping it forever.
+// AlreadyDone reports whether a source file has been decrypted into a file that
+// still exists. A record whose output has since been deleted does not count, so
+// removing an output re-queues the track instead of skipping it forever.
+//
+// It deliberately does not ask *where* that file is. A record names the output
+// of the run that produced it, and a user who has since changed the output
+// folder still has a decrypted copy of that source: decrypting it somewhere else
+// is a decision, not a correction. Deciding it is ExistingMode's job — see
+// ShouldDecrypt — and the page has a one-off button for the same case, which is
+// what the record's path is shown for.
 func (s *Store) AlreadyDone(hash string) bool {
 	r, ok := s.Lookup(hash)
 	if !ok {
@@ -625,6 +677,35 @@ func (s *Store) AlreadyDone(hash string) bool {
 	}
 	_, err := os.Stat(r.OutputPath)
 	return err == nil
+}
+
+// ShouldDecrypt reports whether a batch should decrypt this source now: true
+// when it has no output yet, and true when the Existing setting asks for another
+// copy of one that does.
+func (s *Store) ShouldDecrypt(hash string) bool {
+	if !s.AlreadyDone(hash) {
+		return true
+	}
+	return s.Config().Existing != ExistingSkip
+}
+
+// SameDir reports whether two paths name the same directory. The lexical
+// comparison covers the ordinary case; the fallback compares file identities,
+// which also folds the case-insensitivity of the filesystem and any symlink
+// between the two.
+func SameDir(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(fa, fb)
 }
 
 // Record stores a completed conversion. Like RememberHash it is written on the

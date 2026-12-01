@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -76,13 +77,90 @@ func TestAlreadyDoneForgetsDeletedOutput(t *testing.T) {
 	if !st.AlreadyDone(hash) {
 		t.Fatal("a recorded file with its output present should count as done")
 	}
-
 	// Deleting the output must re-queue the track rather than skip it forever.
 	if err := os.Remove(out); err != nil {
 		t.Fatal(err)
 	}
 	if st.AlreadyDone(hash) {
 		t.Error("a missing output should not count as done")
+	}
+}
+
+// TestShouldDecryptFollowsTheExistingSetting is the rule a conversion uses: a
+// source that already has an output is skipped unless the setting asks for
+// another copy. It also pins the restored default — the record is a cache, and
+// where its output lives does not take that away.
+func TestShouldDecryptFollowsTheExistingSetting(t *testing.T) {
+	st, root := openStore(t)
+
+	const hash = "cafebabe"
+	if !st.ShouldDecrypt(hash) {
+		t.Fatal("a source with no record should be decrypted")
+	}
+
+	out := filepath.Join(root, "song.flac")
+	if err := os.WriteFile(out, []byte("audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Record(Record{SourceHash: hash, OutputPath: out}); err != nil {
+		t.Fatal(err)
+	}
+	if st.ShouldDecrypt(hash) {
+		t.Error("skip is the default; a run over a finished library decrypted it again")
+	}
+
+	for _, mode := range []ExistingMode{ExistingOverwrite, ExistingKeep} {
+		if err := st.Patch([]byte(fmt.Sprintf(`{"existing":%d}`, int(mode)))); err != nil {
+			t.Fatal(err)
+		}
+		if !st.ShouldDecrypt(hash) {
+			t.Errorf("mode %d: a source with an output was left alone", int(mode))
+		}
+	}
+
+	// Back to skip; then a deleted output re-queues the track whichever mode is
+	// set, because there is no copy to leave alone any more.
+	if err := st.Patch([]byte(`{"existing":0}`)); err != nil {
+		t.Fatal(err)
+	}
+	if st.ShouldDecrypt(hash) {
+		t.Error("the setting did not go back to skipping")
+	}
+	if err := os.Remove(out); err != nil {
+		t.Fatal(err)
+	}
+	if !st.ShouldDecrypt(hash) {
+		t.Error("a missing output should be decrypted again")
+	}
+
+	// A mode from another version of the page is dropped rather than stored.
+	if err := st.Patch([]byte(`{"existing":9}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Config().Existing; got != ExistingSkip {
+		t.Errorf("stored existing = %d, want the mode left alone", int(got))
+	}
+}
+
+// TestSameDir covers what "the same output folder" means when the two paths come
+// from different places: a record and a setting, say.
+func TestSameDir(t *testing.T) {
+	root := t.TempDir()
+	out := filepath.Join(root, "out")
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !SameDir(out, out+string(filepath.Separator)) {
+		t.Error("a trailing separator made the same directory look different")
+	}
+	if !SameDir(out, filepath.Join(root, ".", "out")) {
+		t.Error("a cleaning difference made the same directory look different")
+	}
+	if SameDir(out, filepath.Join(root, "other")) {
+		t.Error("two different directories compared equal")
+	}
+	if SameDir(out, filepath.Join(root, "missing")) {
+		t.Error("a directory that does not exist compared equal")
 	}
 }
 

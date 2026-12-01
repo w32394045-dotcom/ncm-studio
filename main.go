@@ -519,7 +519,12 @@ func makeProcessor(st *store.Store, caches *lyricCaches) job.Processor {
 		if err != nil {
 			return job.Result{}, fmt.Errorf("read file: %w", err)
 		}
-		if st.AlreadyDone(hash) {
+		// A source that was already decrypted is left alone unless the settings
+		// ask for another copy, or this item was forced — which is what the
+		// page's "decrypt again here" action does, for the case where the
+		// record points into another output folder. The record is a cache, not
+		// a lock; see store.ShouldDecrypt.
+		if !it.Force && !st.ShouldDecrypt(hash) {
 			rec, _ := st.Lookup(hash)
 			// Cached, not done: nothing was written this run, which is what keeps
 			// the source file out of the offer to delete it afterwards.
@@ -548,6 +553,7 @@ func makeProcessor(st *store.Store, caches *lyricCaches) job.Processor {
 			OutputDir: cfg.Output,
 			Lyrics:    pipeline.LyricsMode(mode),
 			Client:    client,
+			Overwrite: cfg.Existing == store.ExistingOverwrite,
 		}, func(p pipeline.Progress) {
 			report(p.Stage, p.Done, p.Total)
 		})

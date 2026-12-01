@@ -350,6 +350,89 @@ func TestFilesFindsNCMAndSkipsEverythingElse(t *testing.T) {
 	}
 }
 
+// TestFilesSaysWhenADecryptedSourceLivesElsewhere: the record still makes the row
+// "done" — the source really is decrypted — but the row has to carry the fact
+// that the output is in another folder, because that is what the page turns into
+// the "decrypt again here" offer. Without it the batch announces success and
+// writes nothing, which is the bug this flag exists for.
+func TestFilesSaysWhenADecryptedSourceLivesElsewhere(t *testing.T) {
+	srv, st, _ := newTestServer(t, nil)
+	cfg := st.Config()
+
+	src := filepath.Join(cfg.Dir, "song.ncm")
+	write(t, src, "one")
+	hash, err := st.FingerprintCached(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldOut := filepath.Join(t.TempDir(), "song.flac")
+	write(t, oldOut, "audio")
+	if err := st.Record(store.Record{SourceHash: hash, OutputPath: oldOut}); err != nil {
+		t.Fatal(err)
+	}
+
+	var files []fileEntry
+	getJSON(t, srv.URL+"/api/files", &files)
+	if len(files) != 1 {
+		t.Fatalf("scan = %+v, want one file", files)
+	}
+	if files[0].State != "done" {
+		t.Errorf("state = %q, want done: the source is decrypted", files[0].State)
+	}
+	if !files[0].Elsewhere {
+		t.Error("elsewhere = false, want the row to say the output is in another folder")
+	}
+	if files[0].Output != oldOut {
+		t.Errorf("output = %q, want the recorded path", files[0].Output)
+	}
+
+	// Recorded into the output folder itself: done, and not elsewhere.
+	here := filepath.Join(cfg.Output, "song.flac")
+	write(t, here, "audio")
+	if err := st.Record(store.Record{SourceHash: hash, OutputPath: here}); err != nil {
+		t.Fatal(err)
+	}
+	getJSON(t, srv.URL+"/api/files", &files)
+	if files[0].Elsewhere {
+		t.Error("a record in the output folder read as elsewhere")
+	}
+}
+
+// TestStartForwardsForce covers the button's half of the contract: the batch it
+// starts must not skip the very files it was pressed for.
+func TestStartForwardsForce(t *testing.T) {
+	seen := make(chan *job.Item, 2)
+	srv, st, _ := newTestServer(t, func(ctx context.Context, it *job.Item, report job.Reporter) (job.Result, error) {
+		seen <- it
+		return job.Result{Output: it.Path + ".flac"}, nil
+	})
+	cfg := st.Config()
+	src := filepath.Join(cfg.Dir, "song.ncm")
+	write(t, src, "one")
+
+	body, err := json.Marshal(map[string]any{"paths": []string{src}, "force": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Post(srv.URL+"/api/start", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("start: status %d", resp.StatusCode)
+	}
+
+	select {
+	case it := <-seen:
+		if !it.Force {
+			t.Error("Force did not reach the processor; the batch would skip the file")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the processor never ran")
+	}
+}
+
 func TestBrowseMkdirRenameDelete(t *testing.T) {
 	srv, st, _ := newTestServer(t, nil)
 	cfg := st.Config()

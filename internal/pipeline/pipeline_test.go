@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -520,6 +521,60 @@ func TestProcessSettlesATieOnTheFirstSearchResult(t *testing.T) {
 	}
 	if info.Album != "Vivaldi: Die vier Jahreszeiten" {
 		t.Errorf("album = %q, want the first-ranked release's", info.Album)
+	}
+}
+
+// TestOutputPathKeepsOrReplacesAnExistingFile covers the two answers to "that
+// name is taken": number the new file and leave the old one (the default, and
+// what keeps a second run from destroying the first), or replace it because the
+// setting asked for that. Numbering keeps counting past (1), which is what makes
+// "keep the old copies" mean three runs, three files rather than one file
+// overwritten twice.
+func TestOutputPathKeepsOrReplacesAnExistingFile(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out")
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := writeNCM(t, dir, danzaName, coverArt(), flacPayload(), "")
+	base := strings.TrimSuffix(danzaName, filepath.Ext(danzaName))
+
+	existing := filepath.Join(out, base+".flac")
+	if err := os.WriteFile(existing, []byte("an older decryption"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	kept, err := Process(context.Background(), src, Options{OutputDir: out, Lyrics: LyricsOff}, nil)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if got, want := filepath.Base(kept.OutputPath), base+" (1).flac"; got != want {
+		t.Errorf("output name = %q, want %q", got, want)
+	}
+	if got, err := os.ReadFile(existing); err != nil || string(got) != "an older decryption" {
+		t.Errorf("the first file was replaced without being asked: %q, %v", got, err)
+	}
+
+	// A second numbered copy, then the numbered name is taken too.
+	for i := 2; i <= 3; i++ {
+		res, err := Process(context.Background(), src, Options{OutputDir: out, Lyrics: LyricsOff}, nil)
+		if err != nil {
+			t.Fatalf("Process: %v", err)
+		}
+		if got, want := filepath.Base(res.OutputPath), fmt.Sprintf("%s (%d).flac", base, i); got != want {
+			t.Errorf("output name = %q, want %q", got, want)
+		}
+	}
+
+	replaced, err := Process(context.Background(), src, Options{OutputDir: out, Lyrics: LyricsOff, Overwrite: true}, nil)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if replaced.OutputPath != existing {
+		t.Errorf("overwrite wrote %q, want the existing %q", replaced.OutputPath, existing)
+	}
+	if fi, err := os.Stat(existing); err != nil || fi.Size() <= int64(len("an older decryption")) {
+		t.Errorf("the old file was not replaced: %v, %v", fi, err)
 	}
 }
 
