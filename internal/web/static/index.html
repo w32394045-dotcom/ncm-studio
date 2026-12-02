@@ -4966,32 +4966,32 @@ async function finishLRC() {
 }
 
 function connectLRC() {
-  if (R.connected) return;
   R.connected = true;
-  const es = new EventSource("/api/lrc/events");
-  es.addEventListener("message", (e) => {
-    let evt;
-    try { evt = JSON.parse(e.data); } catch (_) { return; }
-    if (evt.kind === "item" && evt.item) {
-      R.jobs.set(evt.item.path, evt.item);
-      patchLRCRow(evt.item.path);
-      updateLRCBar();
-      return;
+  // The page's one stream carries this module's events too; see connect().
+  connect();
+}
+
+// handleLRCEvent is one update from the .lrc batch.
+function handleLRCEvent(evt) {
+  if (evt.kind === "item" && evt.item) {
+    R.jobs.set(evt.item.path, evt.item);
+    patchLRCRow(evt.item.path);
+    updateLRCBar();
+    return;
+  }
+  if (evt.kind === "batch") {
+    if (evt.total) R.batch.total = evt.total;
+    if (typeof evt.done === "number") R.batch.done = evt.done;
+    const was = R.running;
+    R.running = !!evt.run;
+    if (R.running && !was) R.runPicked = new Set(R.selected);
+    if (!R.running) {
+      R.runPicked = new Set();
+      R.rows.forEach((li, p) => patchLRCRow(p));
+      if (was) finishLRC();
     }
-    if (evt.kind === "batch") {
-      if (evt.total) R.batch.total = evt.total;
-      if (typeof evt.done === "number") R.batch.done = evt.done;
-      const was = R.running;
-      R.running = !!evt.run;
-      if (R.running && !was) R.runPicked = new Set(R.selected);
-      if (!R.running) {
-        R.runPicked = new Set();
-        R.rows.forEach((li, p) => patchLRCRow(p));
-        if (was) finishLRC();
-      }
-      updateLRCBar();
-    }
-  });
+    updateLRCBar();
+  }
 }
 
 async function loadLRCState() {
@@ -5345,32 +5345,32 @@ async function finishAI() {
 }
 
 function connectAI() {
-  if (A.connected) return;
   A.connected = true;
-  const es = new EventSource("/api/ai/events");
-  es.addEventListener("message", (e) => {
-    let evt;
-    try { evt = JSON.parse(e.data); } catch (_) { return; }
-    if (evt.kind === "item" && evt.item) {
-      A.jobs.set(evt.item.path, evt.item);
-      patchAIRow(evt.item.path);
-      updateAIBar();
-      return;
+  // The page's one stream carries this module's events too; see connect().
+  connect();
+}
+
+// handleAIEvent is one update from the translation batch.
+function handleAIEvent(evt) {
+  if (evt.kind === "item" && evt.item) {
+    A.jobs.set(evt.item.path, evt.item);
+    patchAIRow(evt.item.path);
+    updateAIBar();
+    return;
+  }
+  if (evt.kind === "batch") {
+    if (evt.total) A.batch.total = evt.total;
+    if (typeof evt.done === "number") A.batch.done = evt.done;
+    const was = A.running;
+    A.running = !!evt.run;
+    if (A.running && !was) A.runPicked = new Set(A.selected);
+    if (!A.running) {
+      A.runPicked = new Set();
+      A.rows.forEach((li, p) => patchAIRow(p));
+      if (was) finishAI();
     }
-    if (evt.kind === "batch") {
-      if (evt.total) A.batch.total = evt.total;
-      if (typeof evt.done === "number") A.batch.done = evt.done;
-      const was = A.running;
-      A.running = !!evt.run;
-      if (A.running && !was) A.runPicked = new Set(A.selected);
-      if (!A.running) {
-        A.runPicked = new Set();
-        A.rows.forEach((li, p) => patchAIRow(p));
-        if (was) finishAI();
-      }
-      updateAIBar();
-    }
-  });
+    updateAIBar();
+  }
 }
 
 async function loadAIState() {
@@ -6277,31 +6277,31 @@ async function stopLyrics() {
 // the same time, and a page opened halfway through a backfill still has to be
 // able to see what the batch has decided.
 function connectLyrics() {
-  const es = new EventSource("/api/lyrics/events");
-  es.addEventListener("message", (e) => {
-    let evt;
-    try { evt = JSON.parse(e.data); } catch (_) { return; }
+  // The page's one stream carries this module's events too; see connect().
+  connect();
+}
 
-    if (evt.kind === "item" && evt.item) {
-      L.jobs.set(evt.item.path, evt.item);
-      patchLyricRow(evt.item.path);
-      updateLyricBar();
-      return;
+// handleLyricsEvent is one update from the lyrics backfill.
+function handleLyricsEvent(evt) {
+  if (evt.kind === "item" && evt.item) {
+    L.jobs.set(evt.item.path, evt.item);
+    patchLyricRow(evt.item.path);
+    updateLyricBar();
+    return;
+  }
+  if (evt.kind === "batch") {
+    if (evt.total) L.batch.total = evt.total;
+    if (typeof evt.done === "number") L.batch.done = evt.done;
+    const was = L.running;
+    L.running = !!evt.run;
+    if (L.running && !was) L.runPicked = new Set(L.selected);
+    if (!L.running) {
+      L.runPicked = new Set();
+      L.rows.forEach((li, p) => patchLyricRow(p));
+      if (was) finishLyrics();
     }
-    if (evt.kind === "batch") {
-      if (evt.total) L.batch.total = evt.total;
-      if (typeof evt.done === "number") L.batch.done = evt.done;
-      const was = L.running;
-      L.running = !!evt.run;
-      if (L.running && !was) L.runPicked = new Set(L.selected);
-      if (!L.running) {
-        L.runPicked = new Set();
-        L.rows.forEach((li, p) => patchLyricRow(p));
-        if (was) finishLyrics();
-      }
-      updateLyricBar();
-    }
-  });
+    updateLyricBar();
+  }
 }
 
 // loadLyricState is what makes the page survive being closed: the batch keeps
@@ -7041,8 +7041,18 @@ function setConn(state) {
   el.querySelector("span").textContent = t("status." + state);
 }
 
+// connect opens the page's one event stream. Every pool's events arrive on it,
+// each tagged with the module it came from.
+//
+// It used to be four streams — conversions, lyrics, .lrc and translation — one
+// per page, all held open for the life of the tab. A browser allows six
+// connections to one origin over HTTP/1.1, so those four left room for almost
+// nothing else: pressing 开始解密 handed the request to the browser, which
+// queued it behind the streams and never sent it, and the button looked dead.
 function connect() {
-  const es = new EventSource("/api/events");
+  if (S.stream) return;
+  const es = new EventSource("/api/stream");
+  S.stream = es;
 
   es.addEventListener("open", () => setConn("online"));
 
@@ -7052,54 +7062,65 @@ function connect() {
   });
 
   es.addEventListener("message", (e) => {
-    let evt;
-    try { evt = JSON.parse(e.data); } catch (_) { return; }
-
-    if (evt.kind === "item" && evt.item) {
-      S.jobs.set(evt.item.path, evt.item);
-      S.batchPaths.add(evt.item.path);
-      markDirty(evt.item.path);
-      return;
-    }
-    if (evt.kind === "batch") {
-      if (evt.total) S.batch.total = evt.total;
-      if (typeof evt.done === "number") S.batch.done = evt.done;
-      const was = S.running;
-      S.running = !!evt.run;
-      if (S.running && !was) {
-        S.batchPaths = new Set();
-        // Snapshot the queue: it is what lets each row drop its own tick as it
-        // lands, whether or not this page saw every state in between.
-        S.runPicked = new Set(S.selected);
-      }
-      if (!S.running) {
-        // Stale by definition once the run is over; the next batch takes its
-        // own snapshot.
-        S.runPicked = new Set();
-        // Say what the run actually did with the rows. Without this, a batch
-        // that skipped everything — the setting said skip, or a mode did not
-        // reach the server — looks exactly like a button that did nothing.
-        if (was && S.batchPaths.size) {
-          let decrypted = 0, skipped = 0, failed = 0;
-          for (const p of S.batchPaths) {
-            const j = S.jobs.get(p);
-            if (!j) continue;
-            if (j.state === "failed") failed++;
-            else if (j.cached) skipped++;
-            else if (j.state === "done") decrypted++;
-          }
-          if (skipped > 0) {
-            toast(t("run.resultDetail", { done: decrypted, skipped: skipped, failed: failed }), failed ? "err" : "ok");
-          }
-        }
-        // A finished batch may have changed which files count as done.
-        refreshStates();
-        if (was) maybeAskDelete();
-      }
-      updateActionBar();
-      renderRunBar();
+    let msg;
+    try { msg = JSON.parse(e.data); } catch (_) { return; }
+    if (!msg) return;
+    const evt = msg.evt || msg;
+    switch (msg.m) {
+      case "lyrics": handleLyricsEvent(evt); break;
+      case "lrc": handleLRCEvent(evt); break;
+      case "ai": handleAIEvent(evt); break;
+      default: handleJobEvent(evt);
     }
   });
+}
+
+// handleJobEvent is one update from the conversion batch.
+function handleJobEvent(evt) {
+  if (evt.kind === "item" && evt.item) {
+    S.jobs.set(evt.item.path, evt.item);
+    S.batchPaths.add(evt.item.path);
+    markDirty(evt.item.path);
+    return;
+  }
+  if (evt.kind === "batch") {
+    if (evt.total) S.batch.total = evt.total;
+    if (typeof evt.done === "number") S.batch.done = evt.done;
+    const was = S.running;
+    S.running = !!evt.run;
+    if (S.running && !was) {
+      S.batchPaths = new Set();
+      // Snapshot the queue: it is what lets each row drop its own tick as it
+      // lands, whether or not this page saw every state in between.
+      S.runPicked = new Set(S.selected);
+    }
+    if (!S.running) {
+      // Stale by definition once the run is over; the next batch takes its
+      // own snapshot.
+      S.runPicked = new Set();
+      // Say what the run actually did with the rows. Without this, a batch
+      // that skipped everything — the setting said skip, or a mode did not
+      // reach the server — looks exactly like a button that did nothing.
+      if (was && S.batchPaths.size) {
+        let decrypted = 0, skipped = 0, failed = 0;
+        for (const p of S.batchPaths) {
+          const j = S.jobs.get(p);
+          if (!j) continue;
+          if (j.state === "failed") failed++;
+          else if (j.cached) skipped++;
+          else if (j.state === "done") decrypted++;
+        }
+        if (skipped > 0) {
+          toast(t("run.resultDetail", { done: decrypted, skipped: skipped, failed: failed }), failed ? "err" : "ok");
+        }
+      }
+      // A finished batch may have changed which files count as done.
+      refreshStates();
+      if (was) maybeAskDelete();
+    }
+    updateActionBar();
+    renderRunBar();
+  }
 }
 
 /* ── The source files, once they are no longer needed ───────────────────── */

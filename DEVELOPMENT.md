@@ -75,21 +75,26 @@ node tools/check-static.cjs
   而那正是「用默认值」的意思——这里错过一次，保存过的过滤设置每次启动都会被重置。
 - 目录扫描有两类结果：**过滤掉**（不列出）和**标记跳过**（列出但不能选）。
   音频列表用后者——一个文件无声消失比一个写着原因的灰行更难排查。
-- **解密记录是缓存，不是锁。** `store.AlreadyDone(hash)` 只回答「这个源还有没有一份输出」，
-  不看它在哪；要不要再解密由 `store.ShouldDecryptWith(hash, mode)` 决定，mode 是
-  `store.ExistingMode`：跳过 / 覆盖 / 保留旧的，第四个值 `ExistingAsk` 是**问题而不是模式**——
-  批处理拿不到「问」的答案时什么都不做（`ShouldDecryptWith` 对它返回 false），答案由页面收集后
-  放在每个 `job.Item.ExistingMode` 上（`/api/start` 的 `existing`）。设置页那个独立的
-  「重新解密到当前输出目录」按钮走 `POST /api/redecrypt`：它扫描扫描目录，只挑「记录里的输出
-  存在、但不在当前输出目录」的源，`Force: true` 起一批。判断同一目录用 `store.SameDir`
-  （先比 `filepath.Clean`，再退回 `os.SameFile`，把大小写和软链也算进去）。**不要**把「目录
-  不同」直接当成"未解密"：那样会把用户的「跳过」选择剥夺掉。这个行为是**开关**：
-  `Config.Relocate`（设置里「输出目录变了就自动重新解密到新目录」）打开时，`skip` 才只跳
-  `doneHere` 的；关着时 `skip` 就是"解密过就不管"。`doneHere` 只比记录里的目录路径，
-  不去 stat 那个文件——盘拔了/没了也得算"不在当前目录"，而是不是"已解密"仍由
-  `AlreadyDone`（要 stat 得到输出）回答。
-  「覆盖」靠 `pipeline.Options.Overwrite`，「保留旧的」就是 `outputPath` 原来的编号逻辑
-  （`(1)`、`(2)`… 一直往后数）。
+- **解密记录是缓存，不是锁。** 跳过与否由 `pipeline.resolveOutput` 看**这次要写的那个文件**
+  在不在当前输出目录里决定，不看记录（记录指哪、那个盘还在不在，一律不参与）。记录只用来
+  提供 ID / 名字 / 歌词，以及列表上「已完成」这一行字。`store.ExistingMode` 的四个值是
+  跳过 / 覆盖 / 保留旧的 / 每次询问（`ExistingAsk` 是**问题而不是模式**：批处理拿不到答案
+  时按跳过算，答案由页面收集后放在每个 `job.Item.ExistingMode` 上，也就是 `/api/start` 的
+  `existing`）。「覆盖」就是 `pipeline.Options.Existing = ExistingOverwrite`；「保留旧的」
+  就是名字被占时往后数 `(1)`、`(2)`；两份同名记录只有一份会命中目标文件。判断同一目录用
+  `store.SameDir`（先比 `filepath.Clean`，再退回 `os.SameFile`）。设置页那个独立的
+  「重新解密到当前输出目录」按钮走 `POST /api/redecrypt`，只挑「记录里的输出存在、但不在
+  当前输出目录」的源，`Force: true` 起一批。
+- **列表查记录用路径，不要为了判断"已完成"去哈希。** `store.LookupSource(path)` 按记录的
+  `sourcePath` 找（Windows 上大小写和分隔符不敏感），`store.Done(rec)` 再要求那份输出还在
+  磁盘上。以前 `/api/files` 对每个文件调 `FingerprintCached`，16 首 176 MB 的目录要读
+  2.8 GB、等几分钟，还一直占着浏览器的一条连接（见下一条）。哈希只在真的要写记录时算。
+- **页面只有一条 SSE 推送流：`/api/stream`。** 它把四个池（转换 / 补歌词 / .lrc / AI）的
+  事件合成一条，每条带 `m` 字段（`job`/`lyrics`/`lrc`/`ai`）。**不要再为某个页面新开
+  EventSource**：HTTP/1.1 下浏览器对同一站点只给 6 条连接，四条常驻流就能把「开始解密」
+  这类普通请求排队排到永远发不出去，表现是按钮没反应、刷新页面卡住。旧的
+  `/api/events`、`/api/lyrics/events`、`/api/lrc/events`、`/api/ai/events` 保留着给脚本用，
+  但页面不许再用它们。
 - 写文件都是先写 `.part` 再改名，中途断电不会毁掉原文件。`tag.SetLyrics` 和
   `tag.SetCover` 都会先取**按路径的锁**（`lockRewrite`）：两者都以 `<path>.part`
   为中转，同路径并发写会互相覆盖，最后两个 rename 有一个必然失败。

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -677,6 +678,59 @@ func (s *Store) Lookup(hash string) (Record, bool) {
 	return r, ok
 }
 
+// LookupSource returns the record written for a source path.
+//
+// Records are keyed by the digest of the source's bytes, which a scan of a
+// folder does not have — and after a folder has been filled once, reading every
+// file again just to say "done" is minutes of disk for a word. The path a
+// record came from is the one thing a scan does know, so it is the key the
+// listing uses. Two different sources can hold the same path over time (a file
+// replaced by the same name); the newest record wins.
+func (s *Store) LookupSource(path string) (Record, bool) {
+	want := pathKey(path)
+	if want == "" {
+		return Record{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var best Record
+	found := false
+	for _, r := range s.records {
+		if pathKey(r.SourcePath) != want {
+			continue
+		}
+		if !found || r.At.After(best.At) {
+			best, found = r, true
+		}
+	}
+	return best, found
+}
+
+// pathKey folds a path for comparison: Windows does not distinguish case or the
+// separator, so a record written as D:\Music\a.ncm must answer for
+// d:/music/A.NCM. Elsewhere the path is compared as written.
+func pathKey(p string) string {
+	if p == "" {
+		return ""
+	}
+	clean := filepath.Clean(p)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+// Done reports whether the run a record describes still has its output on disk.
+// A record whose output has since been deleted does not count, so removing an
+// output re-queues the track instead of skipping it forever.
+func Done(r Record) bool {
+	if r.OutputPath == "" {
+		return false
+	}
+	_, err := os.Stat(r.OutputPath)
+	return err == nil
+}
+
 // AlreadyDone reports whether a source file has been decrypted into a file that
 // still exists. A record whose output has since been deleted does not count, so
 // removing an output re-queues the track instead of skipping it forever.
@@ -689,14 +743,7 @@ func (s *Store) Lookup(hash string) (Record, bool) {
 // what the record's path is shown for.
 func (s *Store) AlreadyDone(hash string) bool {
 	r, ok := s.Lookup(hash)
-	if !ok {
-		return false
-	}
-	if r.OutputPath == "" {
-		return false
-	}
-	_, err := os.Stat(r.OutputPath)
-	return err == nil
+	return ok && Done(r)
 }
 
 // ShouldDecrypt reports whether a batch should decrypt this source now.

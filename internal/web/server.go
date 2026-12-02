@@ -140,6 +140,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/redecrypt", s.handleRedecrypt)
 	mux.HandleFunc("POST /api/cancel", s.handleCancel)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
+	// The one stream the page actually keeps open; the per-pool streams above
+	// and below stay for anything that already asked for them.
+	mux.HandleFunc("GET /api/stream", s.handleStream)
 
 	// The lyrics page and the cover page both list audio files, and the lyrics
 	// batch drives its own pool and its own stream.
@@ -494,20 +497,17 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 		if ok, reason := minFilter(e, fi.Size()); !ok {
 			fe.Skipped = reason
 		}
-		if hash, err := s.store.FingerprintCached(e); err == nil {
-			if rec, ok := s.store.Lookup(hash); ok && s.store.AlreadyDone(hash) {
-				fe.Output = rec.OutputPath
-				fe.State = "done"
-				fe.Elsewhere = !store.SameDir(filepath.Dir(rec.OutputPath), outDir)
-			}
+		// The record is found by the path this scan already has. It used to be
+		// found by hashing the whole .ncm first, which made listing a folder of
+		// sixteen 176 MB tracks read 2.8 GB and hold one of the browser's six
+		// connections for minutes — the other five are the page's streams; see
+		// handleStream.
+		if rec, ok := s.store.LookupSource(e); ok && store.Done(rec) {
+			fe.Output = rec.OutputPath
+			fe.State = "done"
+			fe.Elsewhere = !store.SameDir(filepath.Dir(rec.OutputPath), outDir)
 		}
 		out = append(out, fe)
-	}
-	// Every file that was not already cached just added an entry. The scan is
-	// over, so write them out here — once — rather than letting the cache file
-	// be rewritten a few hundred times on the way through the loop.
-	if err := s.store.Flush(); err != nil {
-		log.Printf("save hash cache: %v", err)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	writeJSON(w, http.StatusOK, out)
@@ -707,9 +707,114 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 // It is a second stream rather than a second kind of event on the first one
 // because the two pages are open at different times and neither should have to
 // filter the other's traffic — and because a page that has just opened the
-// lyrics tab has no use for a running conversion's progress.
+// lyrics tab has no use for a running conversion's progress. The page itself no
+// longer uses this one; see handleStream.
 func (s *Server) handleLyricsEvents(w http.ResponseWriter, r *http.Request) {
 	s.streamPool(w, r, s.lyrics)
+}
+
+// moduleEvent is one pool's event, tagged with the page it belongs to. The page
+// keeps a single stream and hands each event to the view that owns it.
+type moduleEvent struct {
+	Module string    `json:"m"`
+	Event  job.Event `json:"evt"`
+}
+
+// handleStream is the one event stream the page keeps open.
+//
+// Each page used to open its own: conversions, lyrics, .lrc and translation
+// subscribed on four separate URLs and the page held all four for its whole
+// life. A browser opens at most six connections to one origin over HTTP/1.1, so
+// four streams plus the occasional ordinary request left no room for the next
+// one — pressing 开始解密 handed the request to a browser that queued it behind
+// the streams and never sent it, which looks exactly like a dead button, and a
+// reload hung the same way. One stream carrying every pool's events, tagged
+// with the module it came from, keeps the page to a single connection.
+func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming is not supported")
+		return
+	}
+
+	s.mu.Lock()
+	if s.sseCount >= 16 {
+		s.mu.Unlock()
+		writeError(w, http.StatusServiceUnavailable, "too many open event streams")
+		return
+	}
+	s.sseCount++
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.sseCount--
+		s.mu.Unlock()
+	}()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	// Every pool feeds one channel, so the writer below has a single select and
+	// the page sees the four kinds of event in the order they happened.
+	out := make(chan moduleEvent, 64)
+	for _, m := range []struct {
+		name string
+		pool *job.Pool
+	}{
+		{"job", s.pool},
+		{"lyrics", s.lyrics},
+		{"lrc", s.lrc},
+		{"ai", s.ai},
+	} {
+		if m.pool == nil {
+			continue
+		}
+		src, unsubscribe := m.pool.Subscribe()
+		defer unsubscribe()
+		go func(name string, events <-chan job.Event) {
+			for {
+				select {
+				case <-r.Context().Done():
+					return
+				case evt, ok := <-events:
+					if !ok {
+						return
+					}
+					select {
+					case out <- moduleEvent{Module: name, Event: evt}:
+					case <-r.Context().Done():
+						return
+					}
+				}
+			}
+		}(m.name, src)
+	}
+
+	// A periodic comment keeps intermediaries from closing an idle stream.
+	ticker := time.NewTicker(25 * time.Second)
+	defer ticker.Stop()
+
+	enc := json.NewEncoder(w)
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			fmt.Fprint(w, ": keepalive\n\n")
+			flusher.Flush()
+		case evt := <-out:
+			fmt.Fprint(w, "data: ")
+			if err := enc.Encode(evt); err != nil {
+				return
+			}
+			fmt.Fprint(w, "\n")
+			flusher.Flush()
+		}
+	}
 }
 
 // streamPool forwards one pool's events over SSE until the client goes away.

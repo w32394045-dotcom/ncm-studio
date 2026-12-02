@@ -150,7 +150,7 @@ func TestIndexIsServedNotAPlaceholder(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := string(body)
-	for _, want := range []string{"<title>NCM Studio</title>", `id="fileList"`, `id="browseList"`, "/api/events"} {
+	for _, want := range []string{"<title>NCM Studio</title>", `id="fileList"`, `id="browseList"`, "/api/stream"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("index.html is missing %q", want)
 		}
@@ -258,7 +258,7 @@ func TestEveryKeyTheUIRefersToExists(t *testing.T) {
 		// The DIR_CARDS table builds these as "dirs." + key.
 		{"dirs.", []string{"scan", "output", "workspace"}},
 		// The landing-mode chips and the thinking control keep their keys in a
-		// JS array and a map, indexed by a mode number or a level name — no
+		// JS array and a map, indexed by a mode number or a level name 鈥?no
 		// pattern above reaches either, and a typo in one is a blank chip where
 		// the four choices should be.
 		{"mode.", []string{"music", "musicLyrics", "musicLyricsLrc", "musicLrc"}},
@@ -351,7 +351,7 @@ func TestFilesFindsNCMAndSkipsEverythingElse(t *testing.T) {
 }
 
 // TestFilesSaysWhenADecryptedSourceLivesElsewhere: the record still makes the row
-// "done" — the source really is decrypted — but the row has to carry the fact
+// "done" 鈥?the source really is decrypted 鈥?but the row has to carry the fact
 // that the output is in another folder, because that is what the page turns into
 // the "decrypt again here" offer. Without it the batch announces success and
 // writes nothing, which is the bug this flag exists for.
@@ -367,7 +367,7 @@ func TestFilesSaysWhenADecryptedSourceLivesElsewhere(t *testing.T) {
 	}
 	oldOut := filepath.Join(t.TempDir(), "song.flac")
 	write(t, oldOut, "audio")
-	if err := st.Record(store.Record{SourceHash: hash, OutputPath: oldOut}); err != nil {
+	if err := st.Record(store.Record{SourceHash: hash, SourcePath: src, OutputPath: oldOut}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -389,7 +389,7 @@ func TestFilesSaysWhenADecryptedSourceLivesElsewhere(t *testing.T) {
 	// Recorded into the output folder itself: done, and not elsewhere.
 	here := filepath.Join(cfg.Output, "song.flac")
 	write(t, here, "audio")
-	if err := st.Record(store.Record{SourceHash: hash, OutputPath: here}); err != nil {
+	if err := st.Record(store.Record{SourceHash: hash, SourcePath: src, OutputPath: here}); err != nil {
 		t.Fatal(err)
 	}
 	getJSON(t, srv.URL+"/api/files", &files)
@@ -637,7 +637,7 @@ func TestBrowseRootsCoverEveryVolume(t *testing.T) {
 		t.Fatalf("browsing %q reported path %q", vol, listing.Path)
 	}
 	// The browser has no parent above the volume, so the page must lean on the
-	// root chips to switch partitions — which is what makes their contents the
+	// root chips to switch partitions 鈥?which is what makes their contents the
 	// point of this test.
 	if listing.Parent != "" {
 		t.Errorf("parent of volume root = %q, want empty", listing.Parent)
@@ -738,7 +738,7 @@ func TestStartRejectsEmptySelection(t *testing.T) {
 	}
 }
 
-// ── helpers ───────────────────────────────────────────────────────────────
+// 鈹€鈹€ helpers 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 func write(t *testing.T, path, body string) {
 	t.Helper()
@@ -830,7 +830,7 @@ func newServerWith(st *store.Store, pool *job.Pool, clients backfill.ClientFor) 
 // TestCrossSiteRequestIsRefused: the API answers the page this program serves,
 // and a POST from anywhere else is not that page. A body of JSON sent as
 // text/plain reaches a handler without a preflight, so nothing in the request
-// itself marks it as foreign but these headers — which makes them the thing to
+// itself marks it as foreign but these headers 鈥?which makes them the thing to
 // check, and makes this the test that keeps a drive-by page from reaching
 // /api/delete.
 func TestCrossSiteRequestIsRefused(t *testing.T) {
@@ -880,7 +880,7 @@ func TestCrossSiteRequestIsRefused(t *testing.T) {
 
 	// The page's own request still goes through, whichever way it was reached:
 	// the LAN address a phone uses, and a client that sends no such headers at
-	// all — curl, or the user's own script.
+	// all 鈥?curl, or the user's own script.
 	own := filepath.Join(st.Config().Dir, "own.ncm")
 	write(t, own, "x")
 	if code := send(t, map[string]string{"Origin": srv.URL, "Sec-Fetch-Site": "same-origin"}, own); code != http.StatusOK {
