@@ -7084,6 +7084,22 @@ function connect() {
         // Stale by definition once the run is over; the next batch takes its
         // own snapshot.
         S.runPicked = new Set();
+        // Say what the run actually did with the rows. Without this, a batch
+        // that skipped everything — the setting said skip, or a mode did not
+        // reach the server — looks exactly like a button that did nothing.
+        if (was && S.batchPaths.size) {
+          let decrypted = 0, skipped = 0, failed = 0;
+          for (const p of S.batchPaths) {
+            const j = S.jobs.get(p);
+            if (!j) continue;
+            if (j.state === "failed") failed++;
+            else if (j.cached) skipped++;
+            else if (j.state === "done") decrypted++;
+          }
+          if (skipped > 0) {
+            toast(t("run.resultDetail", { done: decrypted, skipped: skipped, failed: failed }), failed ? "err" : "ok");
+          }
+        }
         // A finished batch may have changed which files count as done.
         refreshStates();
         if (was) maybeAskDelete();
