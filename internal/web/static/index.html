@@ -3260,12 +3260,21 @@ $("startBtn").addEventListener("click", async () => {
   const modes = {};
   for (const p of paths) if (S.modes.has(p)) modes[p] = S.modes.get(p);
 
+  // What this run does with rows that are already decrypted. The stored setting
+  // is the default, but the radios are read first: a choice the user can see
+  // selected must be the choice the run obeys, even if saving it did not land
+  // (the page may be an older one, or the write may have lost a race). Skip is
+  // not sent — the server's stored mode covers it, and the relocate switch is
+  // server-side.
+  const checked = document.querySelector('input[name="existing"]:checked');
+  const modeNow = checked ? Number(checked.value) : Number(S.cfg.existing || 0);
+  let existing = modeNow === 1 || modeNow === 2 ? modeNow : null;
+
   // "Ask every time": the question is about the rows that are already
   // decrypted, and it has to be answered before the batch starts. The answer
   // applies to this batch only — storing it would turn the question into the
   // setting it is meant to keep out of the way.
-  let existing = null;
-  if (Number(S.cfg.existing) === 3) {
+  if (modeNow === 3) {
     const done = paths.filter((p) => {
       const f = (S.files || []).find((x) => x.path === p);
       return !!(f && f.state === "done");
@@ -6870,9 +6879,14 @@ document.querySelectorAll('input[name="lyricSource"]').forEach((r) => {
 // The rows themselves are not re-ticked here: a scan is what decides that, and
 // "全选" is one click for the run that has just become possible.
 document.querySelectorAll('input[name="existing"]').forEach((r) => {
-  r.addEventListener("change", () => {
+  // Both events: a radio fires input then change, and the debounce in
+  // saveConfig folds them into one patch. Whichever the browser delivers, the
+  // setting is stored before the next run can read it.
+  const remember = () => {
     if (r.checked) saveConfig({ existing: Number(r.value) });
-  });
+  };
+  r.addEventListener("input", remember);
+  r.addEventListener("change", remember);
 });
 $("setRelocate").addEventListener("change", () => {
   saveConfig({ relocate: $("setRelocate").checked });
