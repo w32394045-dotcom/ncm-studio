@@ -538,7 +538,7 @@ func makeProcessor(st *store.Store, caches *lyricCaches) job.Processor {
 		// settings page's "decrypt again into this folder" button does. Skip
 		// only skips copies that are already in this output folder; a record
 		// pointing elsewhere is not in place here. See store.ShouldDecrypt.
-		if !it.Force && !st.ShouldDecrypt(hash, cfg.Output, existing, it.ExistingMode != nil) {
+		if !it.Force && !st.ShouldDecrypt(hash, cfg.Output, existing, it.ExistingMode != nil, cfg.Relocate) {
 			rec, _ := st.Lookup(hash)
 			// Cached, not done: nothing was written this run, which is what keeps
 			// the source file out of the offer to delete it afterwards.

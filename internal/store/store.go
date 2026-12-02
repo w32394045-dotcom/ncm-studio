@@ -216,6 +216,13 @@ type Config struct {
 	// once: skip it, overwrite its output, or keep both under a numbered name.
 	// See ExistingMode.
 	Existing ExistingMode `json:"existing"`
+	// Relocate is the switch that makes "skip" mean "skip what is already in
+	// this output folder": with it on, a source whose record points into another
+	// folder is decrypted into the current one, which is what fills a new output
+	// folder instead of reporting success over an empty listing. Off by default
+	// because skip has always meant "already decrypted, anywhere", and turning
+	// that into a switch keeps the choice with the user.
+	Relocate bool `json:"relocate"`
 
 	// AITarget is the language translations are written into, named the way a
 	// person would name it. The provider and model are the last ones chosen;
@@ -629,6 +636,13 @@ func (s *Store) Patch(raw []byte) error {
 			s.config.Existing = v
 		}
 	}
+	if raw, ok := fields["relocate"]; ok && strings.TrimSpace(string(raw)) != "null" {
+		var v bool
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return fmt.Errorf("relocate: %w", err)
+		}
+		s.config.Relocate = v
+	}
 	return s.saveLocked()
 }
 
@@ -687,11 +701,15 @@ func (s *Store) AlreadyDone(hash string) bool {
 
 // ShouldDecrypt reports whether a batch should decrypt this source now.
 //
-// "Skip" skips what is already where this run writes: a copy recorded into
-// *another* output folder is not in place for this run, so changing the output
-// folder cannot leave the new one empty. Overwrite and keep always decrypt
-// again; ask with no answer does nothing (see ExistingAsk).
-func (s *Store) ShouldDecrypt(hash, outDir string, mode ExistingMode, answered bool) bool {
+// Overwrite and keep always decrypt again; ask with no answer does nothing (see
+// ExistingAsk). Skip normally leaves any source with an output alone, wherever
+// that output is. The one exception is the Relocate switch: with it on, skip
+// only skips copies that are already in the folder this run writes to, so
+// changing the output folder fills the new one instead of reporting success over
+// an empty listing. The question is answered from the record's *path*, not from
+// whether that file can be reached now — an unmounted or removed drive must not
+// change the answer.
+func (s *Store) ShouldDecrypt(hash, outDir string, mode ExistingMode, answered, relocate bool) bool {
 	if !s.AlreadyDone(hash) {
 		return true
 	}
@@ -700,9 +718,12 @@ func (s *Store) ShouldDecrypt(hash, outDir string, mode ExistingMode, answered b
 		return true
 	case ExistingSkip:
 		// answered is a click in the "ask every time" dialog: it is obeyed as
-		// given, including for sources recorded elsewhere. The stored setting is
-		// a default, so it only skips what is already in this folder.
-		return !(answered || s.doneHere(hash, outDir))
+		// given, including for sources recorded elsewhere. With Relocate off,
+		// skip means what it always meant — already decrypted, wherever it went.
+		if answered || !relocate {
+			return false
+		}
+		return !s.doneHere(hash, outDir)
 	default: // ExistingAsk, and the batch reached a processor without an answer
 		return false
 	}
@@ -714,10 +735,14 @@ func (s *Store) doneHere(hash, outDir string) bool {
 	if !ok || r.OutputPath == "" || outDir == "" {
 		return false
 	}
-	if _, err := os.Stat(r.OutputPath); err != nil {
-		return false
+	// The directory, not the file: the answer must survive the output drive
+	// being unmounted, and a path that names this folder was written by a run
+	// that had it.
+	if SameDir(filepath.Dir(r.OutputPath), outDir) {
+		return true
 	}
-	return SameDir(filepath.Dir(r.OutputPath), outDir)
+	_, err := os.Stat(r.OutputPath)
+	return err == nil && SameDir(filepath.Dir(r.OutputPath), outDir)
 }
 
 // SameDir reports whether two paths name the same directory. The lexical

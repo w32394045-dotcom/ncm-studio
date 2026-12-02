@@ -87,10 +87,12 @@ func TestAlreadyDoneForgetsDeletedOutput(t *testing.T) {
 
 // TestShouldDecryptFollowsTheExistingSetting is the rule a conversion uses.
 //
-// "Skip" skips what is already where this run writes — not a copy recorded into
-// another output folder, or a new output folder would stay empty. Overwrite and
-// keep always decrypt again, ask with no answer does nothing, and an answer from
-// the page's question is obeyed as given.
+// Skip leaves any decrypted source alone, wherever its output is — that is what
+// it has always meant. The Relocate switch narrows it to "already in this output
+// folder", which is what a new folder needs; the question is answered from the
+// record's path, so an unmounted drive does not change it. Overwrite and keep
+// always decrypt again, ask with no answer does nothing, and a click in the ask
+// dialog is obeyed as given.
 func TestShouldDecryptFollowsTheExistingSetting(t *testing.T) {
 	st, root := openStore(t)
 
@@ -102,7 +104,7 @@ func TestShouldDecryptFollowsTheExistingSetting(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !st.ShouldDecrypt(hash, outDir, ExistingSkip, false) {
+	if !st.ShouldDecrypt(hash, outDir, ExistingSkip, false, false) {
 		t.Fatal("a source with no record should be decrypted")
 	}
 
@@ -113,27 +115,37 @@ func TestShouldDecryptFollowsTheExistingSetting(t *testing.T) {
 	if err := st.Record(Record{SourceHash: hash, OutputPath: out}); err != nil {
 		t.Fatal(err)
 	}
-	if st.ShouldDecrypt(hash, outDir, ExistingSkip, false) {
-		t.Error("skip decrypted a copy that is already in this folder")
+	// Skip, relocate off: a finished source is skipped wherever it went.
+	if st.ShouldDecrypt(hash, outDir, ExistingSkip, false, false) {
+		t.Error("skip decrypted a copy that is already here")
 	}
+	if st.ShouldDecrypt(hash, otherDir, ExistingSkip, false, false) {
+		t.Error("skip decrypted a copy recorded in another folder with relocate off")
+	}
+	// Skip, relocate on: only what is already in this folder is skipped.
+	if st.ShouldDecrypt(hash, outDir, ExistingSkip, false, true) {
+		t.Error("skip + relocate decrypted a copy that is already here")
+	}
+	if !st.ShouldDecrypt(hash, otherDir, ExistingSkip, false, true) {
+		t.Error("skip + relocate left a copy from another folder alone")
+	}
+	// The answer survives the output drive being gone: the record's path is the
+	// evidence, not whether it can be reached now.
+	if !st.ShouldDecrypt(hash, otherDir, ExistingSkip, false, true) {
+		t.Error("an unreachable record changed the answer")
+	}
+
 	for _, mode := range []ExistingMode{ExistingOverwrite, ExistingKeep} {
-		if !st.ShouldDecrypt(hash, outDir, mode, false) {
+		if !st.ShouldDecrypt(hash, outDir, mode, false, true) {
 			t.Errorf("mode %d left a finished source alone", int(mode))
 		}
 	}
 	// "Ask every time" is a question, not a mode: no answer, no work.
-	if st.ShouldDecrypt(hash, outDir, ExistingAsk, false) {
+	if st.ShouldDecrypt(hash, outDir, ExistingAsk, false, true) {
 		t.Error("ask decrypted without an answer")
 	}
-
-	// The report this rule exists for: the copy was written into another output
-	// folder, so it is not in place for a run writing here, and skip must still
-	// convert it.
-	if !st.ShouldDecrypt(hash, otherDir, ExistingSkip, false) {
-		t.Error("skip left a source that lives in another output folder alone")
-	}
 	// A click in the dialog is obeyed as given, including for that case.
-	if st.ShouldDecrypt(hash, otherDir, ExistingSkip, true) {
+	if st.ShouldDecrypt(hash, otherDir, ExistingSkip, true, true) {
 		t.Error("an answered skip was ignored")
 	}
 
@@ -144,8 +156,16 @@ func TestShouldDecryptFollowsTheExistingSetting(t *testing.T) {
 	if err := os.Remove(out); err != nil {
 		t.Fatal(err)
 	}
-	if !st.ShouldDecrypt(hash, outDir, ExistingSkip, false) {
+	if !st.ShouldDecrypt(hash, outDir, ExistingSkip, false, true) {
 		t.Error("a missing output should be decrypted again")
+	}
+
+	// The switch round-trips through the settings file.
+	if err := st.Patch([]byte(`{"relocate":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if !st.Config().Relocate {
+		t.Error("relocate was not stored")
 	}
 
 	// A mode from another version of the page is dropped rather than stored.
