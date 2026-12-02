@@ -515,15 +515,12 @@ func makeProcessor(st *store.Store, caches *lyricCaches) job.Processor {
 	return func(ctx context.Context, it *job.Item, report job.Reporter) (job.Result, error) {
 		cfg := st.Config()
 
-		hash, err := st.FingerprintCached(it.Path)
-		if err != nil {
-			return job.Result{}, fmt.Errorf("read file: %w", err)
-		}
-		// What a source that was already decrypted gets this run: the setting,
-		// or the answer the page collected for this one batch when the setting
-		// says to ask. "Ask" is not something a processor can do — a run that
-		// got no answer does nothing, rather than picking one on the user's
-		// behalf.
+		// What happens when the file this run would write is already there: the
+		// setting, or the answer the page collected for this batch. "Ask" is not
+		// something a processor can do — a run that got no answer does nothing,
+		// rather than picking one on the user's behalf. The decision itself
+		// belongs to the pipeline, which knows the destination; see
+		// pipeline.resolveOutput.
 		existing := cfg.Existing
 		if it.ExistingMode != nil {
 			if m := store.ExistingMode(*it.ExistingMode); m.Valid() {
@@ -533,16 +530,10 @@ func makeProcessor(st *store.Store, caches *lyricCaches) job.Processor {
 		if existing == store.ExistingAsk {
 			existing = store.ExistingSkip
 		}
-		// A source that was already decrypted is left alone unless that mode
-		// wants another copy, or this item was forced — which is what the
-		// settings page's "decrypt again into this folder" button does. Skip
-		// only skips copies that are already in this output folder; a record
-		// pointing elsewhere is not in place here. See store.ShouldDecrypt.
-		if !it.Force && !st.ShouldDecrypt(hash, cfg.Output, existing, it.ExistingMode != nil, cfg.Relocate) {
-			rec, _ := st.Lookup(hash)
-			// Cached, not done: nothing was written this run, which is what keeps
-			// the source file out of the offer to delete it afterwards.
-			return job.Result{Output: rec.OutputPath, Lyrics: "ok", Cached: true}, nil
+		if it.Force {
+			// The explicit "do it anyway" the settings page's re-decrypt action
+			// sends: replace what is there rather than skipping it.
+			existing = store.ExistingOverwrite
 		}
 
 		// A file may carry its own landing for the lyrics, chosen in the list
@@ -567,12 +558,25 @@ func makeProcessor(st *store.Store, caches *lyricCaches) job.Processor {
 			OutputDir: cfg.Output,
 			Lyrics:    pipeline.LyricsMode(mode),
 			Client:    client,
-			Overwrite: existing == store.ExistingOverwrite,
+			Existing:  pipeline.ExistingMode(existing),
 		}, func(p pipeline.Progress) {
 			report(p.Stage, p.Done, p.Total)
 		})
 		if err != nil {
 			return job.Result{}, err
+		}
+		if res.Cached {
+			// The destination is already there: nothing was written this run,
+			// which is what keeps the source out of the offer to delete it.
+			return job.Result{Output: res.OutputPath, Lyrics: "ok", Cached: true}, nil
+		}
+
+		// The digest is what the record is keyed by, and it is only needed when
+		// something was actually written: hashing a file the run skipped is the
+		// most expensive part of doing nothing.
+		hash, err := st.FingerprintCached(it.Path)
+		if err != nil {
+			return job.Result{}, fmt.Errorf("read file: %w", err)
 		}
 
 		lyricState := "none"

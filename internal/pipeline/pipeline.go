@@ -42,17 +42,32 @@ func (m LyricsMode) WantsLyrics() bool { return m != LyricsOff }
 func (m LyricsMode) WantsEmbed() bool  { return m == LyricsEmbed || m == LyricsEmbedAndFile }
 func (m LyricsMode) WantsFile() bool   { return m == LyricsEmbedAndFile || m == LyricsFileOnly }
 
+// ExistingMode is what a conversion does when the file it would write is
+// already in the output folder.
+//
+// The decision is about the destination, not about a record: the record can name
+// a path on a drive that is gone, or in a folder the user has since changed,
+// while the folder this run writes into is always the truth about what is
+// already here. See Process.
+type ExistingMode int
+
+const (
+	// ExistingSkip leaves a file that is already there alone.
+	ExistingSkip ExistingMode = iota
+	// ExistingOverwrite replaces it.
+	ExistingOverwrite
+	// ExistingKeep writes beside it as "name (1)", "name (2)" and so on.
+	ExistingKeep
+)
+
 // Options configures a single conversion.
 type Options struct {
 	OutputDir string
 	Lyrics    LyricsMode
 	// Client fetches lyrics. When nil, lyrics are skipped regardless of mode.
 	Client *lyric.Client
-	// Overwrite replaces an output file that is already there. The zero value
-	// keeps it and numbers the new one beside it instead, which is what a second
-	// run over the same folder has always done: nothing it produced is ever
-	// silently lost.
-	Overwrite bool
+	// Existing is what to do when the output file is already there.
+	Existing ExistingMode
 }
 
 // Progress reports how far a conversion has got.
@@ -85,6 +100,10 @@ type Result struct {
 	// Warnings collects non-fatal problems: a track that decrypted fine but
 	// whose lyrics could not be fetched, say.
 	Warnings []string
+
+	// Cached says nothing was written: the file this run would have produced is
+	// already in the output folder and the mode said to leave it alone.
+	Cached bool
 }
 
 // Process decrypts one .ncm file into opts.OutputDir.
@@ -112,6 +131,20 @@ func Process(ctx context.Context, srcPath string, opts Options, report func(Prog
 	res.Format = ncm.DetectFormat(head)
 	if res.Format == ncm.FormatUnknown {
 		return nil, fmt.Errorf("unrecognised audio payload (% x)", head[:min(16, len(head))])
+	}
+
+	// What this run would write is known before anything else happens, so the
+	// "already there?" question is answered before a lyric is fetched. It is
+	// answered from the output folder, never from a record: a record describes a
+	// path, and paths move, drives are unplugged and output folders change.
+	outPath, exists, err := resolveOutput(c, srcPath, res.Format, opts)
+	if err != nil {
+		return nil, err
+	}
+	res.OutputPath = outPath
+	if exists && opts.Existing == ExistingSkip {
+		res.Cached = true
+		return res, nil
 	}
 
 	// Lyrics are fetched before anything is written, so a slow or failing
@@ -160,11 +193,6 @@ func Process(ctx context.Context, srcPath string, opts Options, report func(Prog
 	if err := os.MkdirAll(opts.OutputDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create output directory: %w", err)
 	}
-	outPath, err := outputPath(c, srcPath, res.Format, opts)
-	if err != nil {
-		return nil, err
-	}
-	res.OutputPath = outPath
 
 	if err := write(ctx, c, head, res, tags, report); err != nil {
 		return nil, err
@@ -327,9 +355,11 @@ func searchAndFill(ctx context.Context, client *lyric.Client, tags *tag.Tags, pk
 	return d.Best.MusicID, warnings
 }
 
-// outputPath picks the destination file name, preferring the track's own
-// metadata over the source file name.
-func outputPath(c *ncm.Container, srcPath, format string, opts Options) (string, error) {
+// resolveOutput picks the destination file name, preferring the track's own
+// metadata over the source file name, and reports whether that file is already
+// there. The three ExistingModes are applied to that answer: skip reports it and
+// stops, overwrite takes the name anyway, keep numbers past it.
+func resolveOutput(c *ncm.Container, srcPath, format string, opts Options) (path string, exists bool, err error) {
 	base := strings.TrimSuffix(filepath.Base(srcPath), filepath.Ext(srcPath))
 	if name := ncm.SanitizeName(c.Meta.DisplayName()); name != "" {
 		base = name
@@ -341,27 +371,26 @@ func outputPath(c *ncm.Container, srcPath, format string, opts Options) (string,
 
 	ext := ncm.Extension(format)
 	candidate := filepath.Join(opts.OutputDir, base+ext)
-	if _, err := os.Stat(candidate); err != nil {
-		if os.IsNotExist(err) {
-			return candidate, nil
-		}
-		return "", fmt.Errorf("inspect output path: %w", err)
+	_, statErr := os.Stat(candidate)
+	switch {
+	case statErr == nil:
+		exists = true
+	case os.IsNotExist(statErr):
+		exists = false
+	default:
+		return "", false, fmt.Errorf("inspect output path: %w", statErr)
 	}
-	if opts.Overwrite {
-		// Asked for on purpose, and the file is the same track: replacing it is
-		// the point. Everything else falls through to a numbered copy, because a
-		// name collision is usually two different recordings.
-		return candidate, nil
+	if !exists || opts.Existing != ExistingKeep {
+		return candidate, exists, nil
 	}
 
-	candidate = filepath.Join(opts.OutputDir, base+" (1)"+ext)
-	for i := 2; ; i++ {
-		if _, err := os.Stat(candidate); os.IsNotExist(err) {
-			return candidate, nil
-		} else if err != nil {
-			return "", fmt.Errorf("inspect output path: %w", err)
-		}
+	for i := 1; ; i++ {
 		candidate = filepath.Join(opts.OutputDir, fmt.Sprintf("%s (%d)%s", base, i, ext))
+		if _, err := os.Stat(candidate); os.IsNotExist(err) {
+			return candidate, false, nil
+		} else if err != nil {
+			return "", false, fmt.Errorf("inspect output path: %w", err)
+		}
 	}
 }
 

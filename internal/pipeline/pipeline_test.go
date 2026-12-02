@@ -525,11 +525,9 @@ func TestProcessSettlesATieOnTheFirstSearchResult(t *testing.T) {
 }
 
 // TestOutputPathKeepsOrReplacesAnExistingFile covers the two answers to "that
-// name is taken": number the new file and leave the old one (the default, and
-// what keeps a second run from destroying the first), or replace it because the
-// setting asked for that. Numbering keeps counting past (1), which is what makes
-// "keep the old copies" mean three runs, three files rather than one file
-// overwritten twice.
+// name is taken": skip it (the default), keep it and number the copy, or replace
+// it. The three are decided by the destination file — the folder this run writes
+// into — not by any record of an earlier run. Numbering keeps counting past (1).
 func TestOutputPathKeepsOrReplacesAnExistingFile(t *testing.T) {
 	dir := t.TempDir()
 	out := filepath.Join(dir, "out")
@@ -544,20 +542,23 @@ func TestOutputPathKeepsOrReplacesAnExistingFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	kept, err := Process(context.Background(), src, Options{OutputDir: out, Lyrics: LyricsOff}, nil)
+	// Skip: nothing is written and the old file is untouched.
+	skipped, err := Process(context.Background(), src, Options{OutputDir: out, Lyrics: LyricsOff}, nil)
 	if err != nil {
 		t.Fatalf("Process: %v", err)
 	}
-	if got, want := filepath.Base(kept.OutputPath), base+" (1).flac"; got != want {
-		t.Errorf("output name = %q, want %q", got, want)
+	if !skipped.Cached || skipped.OutputPath != existing {
+		t.Fatalf("skip = cached %v at %q, want cached at %q", skipped.Cached, skipped.OutputPath, existing)
 	}
 	if got, err := os.ReadFile(existing); err != nil || string(got) != "an older decryption" {
-		t.Errorf("the first file was replaced without being asked: %q, %v", got, err)
+		t.Errorf("skip wrote over the file: %q, %v", got, err)
 	}
 
-	// A second numbered copy, then the numbered name is taken too.
-	for i := 2; i <= 3; i++ {
-		res, err := Process(context.Background(), src, Options{OutputDir: out, Lyrics: LyricsOff}, nil)
+	// Keep: numbered copies beside it, (1) then (2).
+	for i := 1; i <= 2; i++ {
+		res, err := Process(context.Background(), src, Options{
+			OutputDir: out, Lyrics: LyricsOff, Existing: ExistingKeep,
+		}, nil)
 		if err != nil {
 			t.Fatalf("Process: %v", err)
 		}
@@ -566,7 +567,9 @@ func TestOutputPathKeepsOrReplacesAnExistingFile(t *testing.T) {
 		}
 	}
 
-	replaced, err := Process(context.Background(), src, Options{OutputDir: out, Lyrics: LyricsOff, Overwrite: true}, nil)
+	replaced, err := Process(context.Background(), src, Options{
+		OutputDir: out, Lyrics: LyricsOff, Existing: ExistingOverwrite,
+	}, nil)
 	if err != nil {
 		t.Fatalf("Process: %v", err)
 	}

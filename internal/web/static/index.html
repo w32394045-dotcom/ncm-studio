@@ -1744,15 +1744,6 @@ dialog.dlg-wide[open]{
               </label>
             </div>
             <p class="hint" data-i18n="settings.existingHint"></p>
-            <!-- The standing switch for the case the button below handles once:
-                 with it on, "skip" only skips copies that are already in the
-                 output folder set now, so a changed folder — or a drive that is
-                 gone — fills the new one on every run. -->
-            <label class="check" style="margin-top:10px">
-              <input type="checkbox" id="setRelocate">
-              <span data-i18n="settings.relocate"></span>
-            </label>
-            <p class="hint" data-i18n="settings.relocateHint"></p>
             <!-- The one-off action, next to the setting it is the exception to:
                  a source recorded as decrypted elsewhere is not this run's
                  business, and pressing this converts exactly those into the
@@ -2768,7 +2759,7 @@ function syncSettings() {
   document.querySelectorAll('input[name="existing"]').forEach((r) => {
     r.checked = Number(r.value) === Number(S.cfg.existing || 0);
   });
-  $("setRelocate").checked = !!S.cfg.relocate;
+  $("setRelocate") && ($("setRelocate").checked = !!S.cfg.relocate);
   $("setLang").value = S.lang;
 }
 
@@ -6888,9 +6879,10 @@ document.querySelectorAll('input[name="existing"]').forEach((r) => {
   r.addEventListener("input", remember);
   r.addEventListener("change", remember);
 });
-$("setRelocate").addEventListener("change", () => {
-  saveConfig({ relocate: $("setRelocate").checked });
-});
+// The one-off settings action: convert every source whose recorded output is
+// missing here. It is a convenience over an ordinary start, which now decides by
+// the destination file itself, so nothing has to be turned on for it.
+
 // The policy changes which rows are worth ticking, so both lists are told
 // about it at once rather than waiting for the next scan.
 document.querySelectorAll('input[name="aiTranslated"]').forEach((r) => {
