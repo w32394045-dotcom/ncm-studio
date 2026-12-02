@@ -317,7 +317,10 @@ func named(info *tag.AudioInfo) bool {
 // the file name where they do not. The tags win because the name is a
 // convention this device follows, not a guarantee.
 func queryFor(info *tag.AudioInfo, name string) lyric.Query {
-	q := lyric.Query{Title: info.Title, Album: info.Album, Artists: info.Artists}
+	// A copy marker in the title ("Song (1)") names the file on disk, not the
+	// song: searching with it matches nothing and leaves the file with no id and
+	// no album. See lyric.StripCopyMark.
+	q := lyric.Query{Title: lyric.StripCopyMark(info.Title), Album: info.Album, Artists: info.Artists}
 	if strings.TrimSpace(q.Title) != "" {
 		return q
 	}

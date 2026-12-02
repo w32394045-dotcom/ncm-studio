@@ -2,6 +2,7 @@ package lyric
 
 import (
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -15,6 +16,22 @@ type Query struct {
 	Album   string
 }
 
+// copyMark matches the " (1)", " (2)"… suffix a file manager — or this tool's own
+// numbered copies — adds when a name is already taken. It is a property of the
+// copy on disk, not of the song, and it must never reach a search: a title of
+// "Song (1)" matches nothing in the catalogue, which is how the duplicates of a
+// whole album ended up with no album tag at all.
+var copyMark = regexp.MustCompile(`[[:space:]]*[（(][0-9]{1,2}[）)]$`)
+
+// StripCopyMark removes a trailing duplicate-copy marker from a title.
+func StripCopyMark(title string) string {
+	trimmed := strings.TrimSpace(copyMark.ReplaceAllString(title, ""))
+	if trimmed == "" {
+		return title
+	}
+	return trimmed
+}
+
 // ParseName splits a library filename into its parts.
 //
 // The convention on this device is "<artist>; <artist> - <title>.<ext>", which
@@ -24,11 +41,11 @@ func ParseName(name string) Query {
 	name = strings.TrimSuffix(name, filepath.Ext(name))
 	artists, title, ok := strings.Cut(name, " - ")
 	if !ok {
-		return Query{Title: strings.TrimSpace(name)}
+		return Query{Title: StripCopyMark(strings.TrimSpace(name))}
 	}
 	return Query{
 		Artists: splitNames(artists),
-		Title:   strings.TrimSpace(title),
+		Title:   StripCopyMark(strings.TrimSpace(title)),
 	}
 }
 

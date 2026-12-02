@@ -280,8 +280,9 @@ func displayName(meta *ncm.Meta, pkg lyric.Query, srcPath string) string {
 func searchAndFill(ctx context.Context, client *lyric.Client, tags *tag.Tags, pkg lyric.Query, c *ncm.Container, srcPath string) (int64, []string) {
 	// The tags are the query when they say something, because they already
 	// combine the metadata with the file name; the name alone is the fallback
-	// for a file whose name parsed into nothing.
-	q := lyric.Query{Title: tags.Title, Artists: tags.Artists, Album: tags.Album}
+	// for a file whose name parsed into nothing. A copy marker is dropped: it
+	// names the copy on disk, not the song, and searching with it finds nothing.
+	q := lyric.Query{Title: lyric.StripCopyMark(tags.Title), Artists: tags.Artists, Album: tags.Album}
 	if strings.TrimSpace(q.Title) == "" {
 		q = pkg
 	}

@@ -71,6 +71,30 @@ func TestParseName(t *testing.T) {
 	}
 }
 
+// TestStripCopyMark: the " (1)" a duplicate copy carries names the file, not the
+// song. Searching with it finds nothing, which is how the duplicates of one
+// album ended up with no album tag at all.
+func TestStripCopyMark(t *testing.T) {
+	cases := map[string]string{
+		"Song (1)":     "Song",
+		"Song (12)":    "Song",
+		"Song（2）":      "Song",
+		"Song (Live)":  "Song (Live)",
+		"Song":         "Song",
+		"Song (1) (2)": "Song (1)",
+	}
+	for in, want := range cases {
+		if got := StripCopyMark(in); got != want {
+			t.Errorf("StripCopyMark(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// The name path strips it too, which is where the decryptor's query comes
+	// from.
+	if got := ParseName("A - Song (1).flac").Title; got != "Song" {
+		t.Errorf("ParseName title = %q, want %q", got, "Song")
+	}
+}
+
 func TestNormalize(t *testing.T) {
 	cases := []struct{ a, b string }{
 		{"ひめごと_クライシスターズ", "ひめごと*クライシスターズ"},
