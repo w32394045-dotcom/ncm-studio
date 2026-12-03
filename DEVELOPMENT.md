@@ -89,6 +89,13 @@ node tools/check-static.cjs
   `sourcePath` 找（Windows 上大小写和分隔符不敏感），`store.Done(rec)` 再要求那份输出还在
   磁盘上。以前 `/api/files` 对每个文件调 `FingerprintCached`，16 首 176 MB 的目录要读
   2.8 GB、等几分钟，还一直占着浏览器的一条连接（见下一条）。哈希只在真的要写记录时算。
+- **转换只有一个入口：`POST /api/convert`。** 页面只发它勾了的 `paths`（以及每文件歌词落地的
+  `modes`），用哪种模式由服务端读 `Config.Existing` 决定。「每次询问」由服务端回
+  `{"needsAnswer":true,"files":N}` 来问，页面把答案放 `answer`（0/1/2）再发一次同一个接口；
+  取消提问就等于这批按跳过处理。`/api/start` 是同一个 body 的旧名字，`/api/redecrypt` 是固定
+  `scope=elsewhere` 的别名（服务端自己挑「记录指向别的目录」的源，不再哈希文件）。**不要再让
+  页面去读单选框、或按 `S.files` 里 `state==="done"` 判断要不要弹窗**——页面判一次、服务端判
+  一次，两边不一致就是「选了覆盖却按跳过跑」的来源。
 - **页面只有一条 SSE 推送流：`/api/stream`。** 它把四个池（转换 / 补歌词 / .lrc / AI）的
   事件合成一条，每条带 `m` 字段（`job`/`lyrics`/`lrc`/`ai`）。**不要再为某个页面新开
   EventSource**：HTTP/1.1 下浏览器对同一站点只给 6 条连接，四条常驻流就能把「开始解密」

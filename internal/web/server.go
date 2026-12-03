@@ -134,9 +134,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/state", s.handleState)
 	mux.HandleFunc("POST /api/config", s.handleConfig)
 	mux.HandleFunc("GET /api/files", s.handleFiles)
+	// One entry for conversions: the settings decide the mode, the server works
+	// out which files a scope covers, and the page sends paths and, when asked,
+	// an answer. The two older names below it are the same handler.
+	mux.HandleFunc("POST /api/convert", s.handleConvert)
 	mux.HandleFunc("POST /api/start", s.handleStart)
-	// The settings page's "decrypt again into this folder" button: one batch
-	// built from the records that point somewhere else.
+	// The settings page's "decrypt again into this folder" action: the same
+	// endpoint with scope=elsewhere and no body to speak of.
 	mux.HandleFunc("POST /api/redecrypt", s.handleRedecrypt)
 	mux.HandleFunc("POST /api/cancel", s.handleCancel)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
@@ -547,71 +551,120 @@ func scanNCM(dir string, recursive bool) ([]string, error) {
 	return out, nil
 }
 
-func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Paths []string `json:"paths"`
-		All   bool     `json:"all"`
-		Dir   string   `json:"dir"`
-		// Modes overrides the lyrics landing for individual files, as the
-		// integer the settings use; see applyModes.
-		Modes map[string]int `json:"modes"`
-		// Force decrypts files that already have an output anyway. It is what
-		// the settings page's "decrypt again into this folder" action sends: a
-		// record pointing into another output folder is not a reason to skip,
-		// and the user pressing that button has already decided. It stays
-		// per-batch on purpose — the setting that changes every run is
-		// store.ExistingMode.
-		Force bool `json:"force"`
-		// Existing is the answer to the "ask every time" setting: which of skip,
-		// overwrite or keep applies to this batch. Absent means "use the
-		// setting", which is also what a batch whose answer was cancelled gets.
-		Existing *int `json:"existing"`
-	}
+// scopeElsewhere is what the settings page's one-off action asks for: not the
+// files the page ticked, but every source whose recorded output is not in the
+// output folder set now.
+const scopeElsewhere = "elsewhere"
+
+// convertRequest is the whole of what a page may say about a batch.
+//
+// It used to be more: the page read its own radio button, looked up which rows
+// the file list had marked "done", and sent the mode, the force flag and the
+// answer to the question all at once — while the server also read the settings
+// and decided again. Two answers to one question is how "覆盖" once ran as
+// "跳过". Now the settings are the only answer, and the page sends the paths it
+// ticked and, when the server asks a question, the reply.
+type convertRequest struct {
+	// Paths are the files the page ticked. Empty when Scope or All picks them.
+	Paths []string `json:"paths"`
+	// All converts everything the scan would list under Dir (config.Dir when
+	// empty), with the size filter applied.
+	All bool   `json:"all"`
+	Dir string `json:"dir"`
+	// Scope is "elsewhere" for the settings page's one-off action: every source
+	// whose record says its output went to some other folder.
+	Scope string `json:"scope"`
+	// Modes overrides the lyrics landing for individual files, as the integer
+	// the settings use; see applyModes. It is a per-file choice the page made on
+	// the user's behalf, not a judgement about this batch.
+	Modes map[string]int `json:"modes"`
+	// Force decrypts whatever is in the batch even if the destination file is
+	// already there. Nothing in the page sends it any more; it stays for scripts
+	// that want a deliberate rewrite.
+	Force bool `json:"force"`
+	// Answer is the user's reply to the ExistingAsk question: 0 skip, 1
+	// overwrite, 2 keep. Absent means "the setting decides", which is also what
+	// a cancelled question leaves behind. Existing is what this field was called
+	// before the endpoint was unified; both are read so an old page keeps
+	// working.
+	Answer   *int `json:"answer"`
+	Existing *int `json:"existing"`
+}
+
+// handleConvert is the one place a conversion batch is asked for: settings in,
+// progress on /api/stream, nothing else.
+func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
+	var req convertRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON: %v", err)
 		return
 	}
+	s.startConvert(w, req)
+}
 
-	paths := req.Paths
-	if req.All {
-		dir := req.Dir
-		if dir == "" {
-			dir = s.store.Config().Dir
-		}
-		found, err := scanNCM(dir, true)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "%v", err)
-			return
-		}
-		// The size filter applies here too, and not only to the listing: this
-		// button exists to convert whatever the scan would have shown, so a
-		// file the page deliberately left out must not be converted by it.
-		minFilter := s.store.ScanFilter()
-		paths = paths[:0]
-		for _, p := range found {
-			if fi, err := os.Stat(p); err == nil {
-				if ok, _ := minFilter(p, fi.Size()); !ok {
-					continue
-				}
-			}
-			paths = append(paths, p)
-		}
+// handleStart is the name the conversion page's button used before
+// /api/convert existed. It is the same handler, kept so that a page served
+// before the upgrade and any script written against it keep working.
+func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
+	s.handleConvert(w, r)
+}
+
+// handleRedecrypt is the settings page's one-off action. The body is ignored: it
+// means "every source whose output is not in this folder", which is a scope the
+// server works out on its own.
+func (s *Server) handleRedecrypt(w http.ResponseWriter, r *http.Request) {
+	s.startConvert(w, convertRequest{Scope: scopeElsewhere})
+}
+
+// startConvert runs one batch. It decides the mode, asks the question when the
+// setting says to, and queues the items.
+func (s *Server) startConvert(w http.ResponseWriter, req convertRequest) {
+	cfg := s.store.Config()
+	outDir := cfg.Output
+
+	paths, err := s.convertSources(cfg, req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "%v", err)
+		return
 	}
 	if len(paths) == 0 {
+		if req.Scope == scopeElsewhere {
+			// Nothing to move is an answer, not an error: the settings page
+			// shows what came back.
+			writeJSON(w, http.StatusOK, map[string]int{"queued": 0})
+			return
+		}
 		writeError(w, http.StatusBadRequest, "no files selected")
 		return
 	}
 
-	// The answer to the "ask every time" question, if the page collected one. A
-	// number this build does not know is dropped rather than obeyed, and "ask"
-	// itself is not an answer: a batch cannot ask.
-	var existing *int
-	if req.Existing != nil {
-		if m := store.ExistingMode(*req.Existing); m.Valid() && m != store.ExistingAsk {
-			v := int(m)
-			existing = &v
+	// The setting is the answer. "ask" is not an answer but a question, and this
+	// is where the server asks it: the batch does not start until the page comes
+	// back with the reply.
+	answer := req.Answer
+	if answer == nil {
+		answer = req.Existing
+	}
+	var answered *store.ExistingMode
+	if answer != nil {
+		// A number this build does not know is dropped rather than obeyed, and
+		// "ask" itself is not an answer.
+		if m := store.ExistingMode(*answer); m.Valid() && m != store.ExistingAsk {
+			answered = &m
 		}
 	}
+	mode := store.ExistingMode(cfg.Existing)
+	if answered != nil {
+		mode = *answered
+	}
+	if mode == store.ExistingAsk {
+		if n := s.alreadyDecrypted(paths, outDir); n > 0 && answered == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"needsAnswer": true, "files": n})
+			return
+		}
+		mode = store.ExistingSkip
+	}
+	modeInt := int(mode)
 
 	items := make([]*job.Item, 0, len(paths))
 	for _, p := range paths {
@@ -620,7 +673,7 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		items = append(items, &job.Item{
-			ID: abs, Path: abs, Name: filepath.Base(abs), Force: req.Force, ExistingMode: existing,
+			ID: abs, Path: abs, Name: filepath.Base(abs), Force: req.Force, ExistingMode: &modeInt,
 		})
 	}
 	applyModes(items, req.Modes)
@@ -634,25 +687,50 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]int{"queued": len(items)})
 }
 
-// handleRedecrypt starts one forced batch for every source whose record points
-// into another output folder.
-//
-// It is the settings page's button, and the answer to "I changed the output
-// folder, pressed start, and nothing happened": those files really are
-// decrypted, just not here, and the record says where. Sources already in the
-// output folder are left alone and sources that were never decrypted are the
-// start button's business, not this one's. The size filter applies, because this
-// must convert exactly what the file list would have offered.
-func (s *Server) handleRedecrypt(w http.ResponseWriter, r *http.Request) {
-	cfg := s.store.Config()
+// convertSources works out which sources a request is about: the paths it named,
+// everything a scan would list, or the sources a record places in another folder.
+func (s *Server) convertSources(cfg store.Config, req convertRequest) ([]string, error) {
+	switch {
+	case req.Scope == scopeElsewhere:
+		return s.sourcesRecordedElsewhere(cfg), nil
+	case !req.All:
+		return req.Paths, nil
+	}
+	dir := req.Dir
+	if dir == "" {
+		dir = cfg.Dir
+	}
+	found, err := scanNCM(dir, true)
+	if err != nil {
+		return nil, err
+	}
+	// The size filter applies here too, and not only to the listing: a file the
+	// scan deliberately left out must not be converted by "everything" either.
+	minFilter := s.store.ScanFilter()
+	out := make([]string, 0, len(found))
+	for _, p := range found {
+		if fi, err := os.Stat(p); err == nil {
+			if ok, _ := minFilter(p, fi.Size()); !ok {
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// sourcesRecordedElsewhere is every .ncm under the scan folder that a past run
+// decrypted into some other folder. The record names where it went; whether that
+// file can be reached now does not matter — the output folder set now is what the
+// user is asking about, and the batch decides by the destination file like any
+// other.
+func (s *Server) sourcesRecordedElsewhere(cfg store.Config) []string {
 	found, err := scanNCM(cfg.Dir, true)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "%v", err)
-		return
+		return nil
 	}
 	minFilter := s.store.ScanFilter()
-
-	items := make([]*job.Item, 0, len(found))
+	out := make([]string, 0, len(found))
 	for _, p := range found {
 		fi, err := os.Stat(p)
 		if err != nil {
@@ -661,35 +739,34 @@ func (s *Server) handleRedecrypt(w http.ResponseWriter, r *http.Request) {
 		if ok, _ := minFilter(p, fi.Size()); !ok {
 			continue
 		}
-		hash, err := s.store.FingerprintCached(p)
-		if err != nil {
-			continue
-		}
-		rec, ok := s.store.Lookup(hash)
-		if !ok || !s.store.AlreadyDone(hash) {
+		rec, ok := s.store.LookupSource(p)
+		if !ok || !store.Done(rec) {
 			continue
 		}
 		if store.SameDir(filepath.Dir(rec.OutputPath), cfg.Output) {
 			continue
 		}
-		abs, err := filepath.Abs(p)
-		if err != nil {
+		out = append(out, p)
+	}
+	return out
+}
+
+// alreadyDecrypted counts the sources in a batch whose destination file is
+// already in the output folder. It answers the "ask every time" question from
+// the records, which is the same source the file list's "done" rows come from,
+// so the number in the dialog matches the rows on screen.
+func (s *Server) alreadyDecrypted(paths []string, outDir string) int {
+	n := 0
+	for _, p := range paths {
+		rec, ok := s.store.LookupSource(p)
+		if !ok || !store.Done(rec) {
 			continue
 		}
-		items = append(items, &job.Item{ID: abs, Path: abs, Name: filepath.Base(abs), Force: true})
+		if store.SameDir(filepath.Dir(rec.OutputPath), outDir) {
+			n++
+		}
 	}
-	// The walk hashed what it had to; write that out once rather than per file.
-	if err := s.store.Flush(); err != nil {
-		log.Printf("save hash cache: %v", err)
-	}
-
-	if len(items) == 0 {
-		writeJSON(w, http.StatusOK, map[string]int{"queued": 0})
-		return
-	}
-	s.pool.Start(items)
-	log.Printf("re-decrypting %d file(s) into %s", len(items), cfg.Output)
-	writeJSON(w, http.StatusOK, map[string]int{"queued": len(items)})
+	return n
 }
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {

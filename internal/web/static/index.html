@@ -3246,56 +3246,47 @@ $("pickDelete").addEventListener("click", deletePicked);
 $("startBtn").addEventListener("click", async () => {
   const paths = Array.from(S.selected);
   if (!paths.length) { toast(t("run.nothingSelected"), "err"); return; }
-  // Only the rows that were given their own landing are sent; the rest follow
-  // the setting on the server, which stays the one place that decides it.
+  // Only the rows that were given their own landing are sent; everything else
+  // about this batch belongs to the server, which reads the settings: which
+  // mode applies, which rows already have their file here, and whether to ask.
   const modes = {};
   for (const p of paths) if (S.modes.has(p)) modes[p] = S.modes.get(p);
+  await startConvert({ paths: paths, modes: modes });
+});
 
-  // What this run does with rows that are already decrypted. The stored setting
-  // is the default, but the radios are read first: a choice the user can see
-  // selected must be the choice the run obeys, even if saving it did not land
-  // (the page may be an older one, or the write may have lost a race). Skip is
-  // not sent — the server's stored mode covers it, and the relocate switch is
-  // server-side.
-  const checked = document.querySelector('input[name="existing"]:checked');
-  const modeNow = checked ? Number(checked.value) : Number(S.cfg.existing || 0);
-  let existing = modeNow === 1 || modeNow === 2 ? modeNow : null;
-
-  // "Ask every time": the question is about the rows that are already
-  // decrypted, and it has to be answered before the batch starts. The answer
-  // applies to this batch only — storing it would turn the question into the
-  // setting it is meant to keep out of the way.
-  if (modeNow === 3) {
-    const done = paths.filter((p) => {
-      const f = (S.files || []).find((x) => x.path === p);
-      return !!(f && f.state === "done");
-    });
-    if (done.length) {
+// startConvert is the only way the page asks for a batch.
+//
+// It sends what the user picked and nothing about what should happen to it: the
+// mode is the setting, on the server. When the setting is "ask every time" and
+// there are rows already decrypted, the server answers needsAnswer instead of
+// starting a batch, and this is the one place the reply is collected and sent
+// back. The page decides nothing — it carries a question and an answer.
+async function startConvert(body) {
+  $("startBtn").disabled = true;
+  try {
+    let r = await post("/api/convert", body);
+    if (r.needsAnswer) {
       const ans = await openDialog({
         title: t("ask.existingTitle"),
-        body: t("ask.existingBody", { n: done.length }),
+        body: t("ask.existingBody", { n: r.files }),
         choices: [
           { label: t("settings.existingSkip"), value: 0 },
           { label: t("settings.existingOverwrite"), value: 1 },
           { label: t("settings.existingKeep"), value: 2 },
         ],
       });
-      if (ans === null || ans === undefined) return;
-      existing = ans;
+      if (ans === null || ans === undefined) {
+        $("startBtn").disabled = false;
+        return;
+      }
+      r = await post("/api/convert", Object.assign({}, body, { answer: ans }));
     }
-  }
-
-  $("startBtn").disabled = true;
-  try {
-    const body = { paths: paths, modes: modes };
-    if (existing !== null) body.existing = existing;
-    const r = await post("/api/start", body);
     toast(t("run.started", { n: r.queued }));
   } catch (err) {
     toast(t("run.startFailed", { msg: err.message }), "err");
     $("startBtn").disabled = false;
   }
-});
+}
 
 $("stopBtn").addEventListener("click", async () => {
   $("stopBtn").disabled = true;
@@ -3308,18 +3299,22 @@ $("stopBtn").addEventListener("click", async () => {
   }
 });
 
-// The settings page's button: one forced batch for the files whose record points
-// into another output folder, converted into the folder set now. force is the
-// whole point — without it the batch would skip exactly the files this button
-// was pressed for. It lives in the settings, next to the setting it is the
-// one-off exception to; the convert page never starts it on its own.
+// The settings page's one-off action. It is the same request as 开始解密, with
+// one word added: scope=elsewhere, which tells the server to pick the sources a
+// record places in some other folder. Which files those are, and what happens to
+// them, stays on the server — the page does not look any of it up first.
 $("redecryptBtn").addEventListener("click", async () => {
   const btn = $("redecryptBtn");
   btn.disabled = true;
   try {
-    const r = await post("/api/redecrypt", {});
-    if (r.queued > 0) toast(t("settings.redecryptStarted", { n: r.queued }));
-    else toast(t("settings.redecryptNone"));
+    const r = await post("/api/convert", { scope: "elsewhere" });
+    if (r.needsAnswer) {
+      toast(t("settings.redecryptNone"));
+    } else if (r.queued > 0) {
+      toast(t("settings.redecryptStarted", { n: r.queued }));
+    } else {
+      toast(t("settings.redecryptNone"));
+    }
   } catch (err) {
     toast(t("run.startFailed", { msg: err.message }), "err");
   } finally {

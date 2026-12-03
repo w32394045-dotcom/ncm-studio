@@ -465,7 +465,7 @@ func TestRedecryptQueuesOnlySourcesRecordedElsewhere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Record(store.Record{SourceHash: h1, OutputPath: oldOut}); err != nil {
+	if err := st.Record(store.Record{SourceHash: h1, SourcePath: elsewhere, OutputPath: oldOut}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -475,7 +475,7 @@ func TestRedecryptQueuesOnlySourcesRecordedElsewhere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Record(store.Record{SourceHash: h2, OutputPath: hereOut}); err != nil {
+	if err := st.Record(store.Record{SourceHash: h2, SourcePath: here, OutputPath: hereOut}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -500,8 +500,10 @@ func TestRedecryptQueuesOnlySourcesRecordedElsewhere(t *testing.T) {
 		if it.Path != elsewhere {
 			t.Errorf("queued %q, want %q", it.Path, elsewhere)
 		}
-		if !it.Force {
-			t.Error("Force = false: the batch would skip the file it was started for")
+		// No force is needed any more: the destination file is not in the
+		// output folder, so skip mode decrypts it by itself.
+		if it.ExistingMode == nil || *it.ExistingMode != int(store.ExistingSkip) {
+			t.Errorf("ExistingMode = %v, want the setting's skip", it.ExistingMode)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the processor never ran")
@@ -912,5 +914,130 @@ func TestTheUIIsNeverCached(t *testing.T) {
 		if got := resp.Header.Get("Cache-Control"); got != "no-store" {
 			t.Errorf("GET %s: Cache-Control = %q, want no-store", path, got)
 		}
+	}
+}
+
+// TestConvertTakesTheModeFromTheSettings is the point of the unified endpoint:
+// the page sends paths and nothing else, and the mode — overwrite here — comes
+// from the settings. When the page decided this too, the two answers could
+// disagree, and "覆盖" once ran as "跳过".
+func TestConvertTakesTheModeFromTheSettings(t *testing.T) {
+	seen := make(chan *job.Item, 2)
+	srv, st, _ := newTestServer(t, func(ctx context.Context, it *job.Item, report job.Reporter) (job.Result, error) {
+		seen <- it
+		return job.Result{Output: it.Path + ".flac"}, nil
+	})
+	if err := st.Update(func(c *store.Config) { c.Existing = store.ExistingOverwrite }); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(st.Config().Dir, "song.ncm")
+	write(t, src, "one")
+
+	body, err := json.Marshal(map[string]any{"paths": []string{src}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Post(srv.URL+"/api/convert", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got["needsAnswer"] != nil {
+		t.Fatalf("the batch was questioned, want it started: %v", got)
+	}
+	if got["queued"] != float64(1) {
+		t.Fatalf("queued = %v, want 1", got["queued"])
+	}
+
+	select {
+	case it := <-seen:
+		if it.ExistingMode == nil || *it.ExistingMode != int(store.ExistingOverwrite) {
+			t.Errorf("ExistingMode = %v, want the setting's overwrite", it.ExistingMode)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the processor never ran")
+	}
+}
+
+// TestConvertAsksBeforeDecidingTheAskSetting covers the one question the server
+// has to ask a person: with "ask every time" and at least one source already
+// decrypted into the output folder, the answer is needsAnswer and no batch
+// starts; the reply travels back on the same endpoint and applies to this batch
+// only.
+func TestConvertAsksBeforeDecidingTheAskSetting(t *testing.T) {
+	seen := make(chan *job.Item, 2)
+	srv, st, _ := newTestServer(t, func(ctx context.Context, it *job.Item, report job.Reporter) (job.Result, error) {
+		seen <- it
+		return job.Result{Output: it.Path + ".flac"}, nil
+	})
+	cfg := st.Config()
+	if err := st.Update(func(c *store.Config) { c.Existing = store.ExistingAsk }); err != nil {
+		t.Fatal(err)
+	}
+
+	src := filepath.Join(cfg.Dir, "song.ncm")
+	write(t, src, "one")
+	here := filepath.Join(cfg.Output, "song.flac")
+	write(t, here, "audio")
+	if err := st.Record(store.Record{SourceHash: "h1", SourcePath: src, OutputPath: here}); err != nil {
+		t.Fatal(err)
+	}
+
+	askBody, err := json.Marshal(map[string]any{"paths": []string{src}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Post(srv.URL+"/api/convert", "application/json", bytes.NewReader(askBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got["needsAnswer"] != true {
+		t.Fatalf("answer = %v, want the question (needsAnswer)", got)
+	}
+	if got["files"] != float64(1) {
+		t.Fatalf("files = %v, want 1 already decrypted here", got["files"])
+	}
+	select {
+	case it := <-seen:
+		t.Fatalf("a batch started before the question was answered: %s", it.Path)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	// The reply: same endpoint, same paths, plus the answer.
+	answered, err := json.Marshal(map[string]any{
+		"paths":  []string{src},
+		"answer": int(store.ExistingOverwrite),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2, err := http.Post(srv.URL+"/api/convert", "application/json", bytes.NewReader(answered))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	var got2 map[string]any
+	if err := json.NewDecoder(resp2.Body).Decode(&got2); err != nil {
+		t.Fatal(err)
+	}
+	if got2["queued"] != float64(1) {
+		t.Fatalf("queued = %v, want 1 after the answer", got2["queued"])
+	}
+	select {
+	case it := <-seen:
+		if it.ExistingMode == nil || *it.ExistingMode != int(store.ExistingOverwrite) {
+			t.Errorf("ExistingMode = %v, want the answer the page sent", it.ExistingMode)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the processor never ran")
 	}
 }
