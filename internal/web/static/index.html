@@ -4936,7 +4936,9 @@ function creditReasonText(job) {
     case "already tagged": return t("credit.stateSkipped");
     case "nothing to write for this file": return t("credit.nothingToWrite");
     case "rate-limited": return t("reason.rateLimited");
-    default: return job.reason || t("credit.stateSkipped");
+    // Everything else the matcher says is already translated for the lyrics
+    // page; the tag page reuses those strings rather than keeping a second copy.
+    default: return reasonText(job.reason || "") || t("credit.stateSkipped");
   }
 }
 // patchCreditRow repaints one row from the scan entry and the batch's event, so
@@ -4967,6 +4969,16 @@ function patchCreditRow(path) {
     else if (job.state === "done") { chip.className = "chip chip-ok"; chip.textContent = t("credit.stateDone"); }
     else if (job.state === "skipped") { chip.className = "chip"; chip.textContent = creditReasonText(job); }
     else if (job.state === "failed") { chip.className = "chip chip-err"; chip.textContent = job.error || t("state.failed"); }
+    else if (job.state === "review") {
+      // Not waiting in a queue: the batch is over and this file needs a person
+      // to pick between candidates. Saying "排队中" here made a finished batch
+      // look stuck forever. The chip goes to the page that can do the picking.
+      chip.className = "chip chip-warn";
+      chip.textContent = t("state.review");
+      chip.title = creditReasonText(job);
+      chip.style.cursor = "pointer";
+      chip.addEventListener("click", () => showTab("lyrics"));
+    }
     else { chip.className = "chip"; chip.textContent = t("state.pending"); }
   } else if (!missing.length) {
     chip.hidden = false;
@@ -5091,6 +5103,8 @@ function finishCredit() {
     else if (j.state === "skipped") { skipped++; if (j.reason === "rate-limited") limited++; }
     else if (j.state === "done") done++;
   });
+  let review = 0;
+  M.jobs.forEach((j) => { if (j.state === "review") review++; });
   if (limited > 0) {
     // The catalogue stopped answering, not the files being wrong. What did get
     // through is cached, so a retry continues from where this one stopped —
@@ -5104,6 +5118,9 @@ function finishCredit() {
     } else {
       M.retryRound = 0;
     }
+  } else if (review > 0) {
+    M.retryRound = 0;
+    toast(t("credit.reviewNeeded", { n: review }), "warn");
   } else if (done || skipped || failed) {
     M.retryRound = 0;
     toast(t("credit.finished", { done: done, skipped: skipped, failed: failed }), failed ? "err" : "ok");

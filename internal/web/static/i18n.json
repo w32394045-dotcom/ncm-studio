@@ -503,7 +503,8 @@
     "settings.loginHint": "在浏览器打开 music.163.com 并登录 → F12 → Application → Cookies → 复制 MUSIC_U 的值（或整条 Cookie）粘贴到这里。只保存在本机。",
     "settings.loginSaved": "登录凭据已保存",
     "settings.loginCleared": "已清除登录",
-    "settings.loginEmpty": "先粘贴 Cookie"
+    "settings.loginEmpty": "先粘贴 Cookie",
+    "credit.reviewNeeded": "{n} 个文件需要你确认（匹配不确定），点行上的「待确认」可以去「补歌词」页挑"
   },
   "zh-TW": {
     "app.name": "NCM Studio",
@@ -1009,7 +1010,8 @@
     "settings.loginHint": "在瀏覽器開啟 music.163.com 並登入 → F12 → Application → Cookies → 複製 MUSIC_U 的值（或整條 Cookie）貼到這裡。只保存在本機。",
     "settings.loginSaved": "登入憑證已儲存",
     "settings.loginCleared": "已清除登入",
-    "settings.loginEmpty": "先貼上 Cookie"
+    "settings.loginEmpty": "先貼上 Cookie",
+    "credit.reviewNeeded": "{n} 個檔案需要你確認（比對不確定），點列上的「待確認」可以去「補歌詞」頁挑"
   },
   "en": {
     "app.name": "NCM Studio",
@@ -1515,7 +1517,8 @@
     "settings.loginHint": "Open music.163.com in a browser and sign in → F12 → Application → Cookies → copy the MUSIC_U value (or the whole cookie) and paste it here. Stored on this machine only.",
     "settings.loginSaved": "Login saved",
     "settings.loginCleared": "Login cleared",
-    "settings.loginEmpty": "Paste a cookie first"
+    "settings.loginEmpty": "Paste a cookie first",
+    "credit.reviewNeeded": "{n} files need your confirmation (the match was not certain) — click 待确认 on the row to pick on the lyrics page"
   },
   "ja": {
     "app.name": "NCM Studio",
@@ -2021,7 +2024,8 @@
     "settings.loginHint": "ブラウザーで music.163.com にログイン → F12 → Application → Cookies → MUSIC_U の値（または Cookie 全体）をコピーして貼り付けてください。この PC にのみ保存されます。",
     "settings.loginSaved": "ログイン情報を保存しました",
     "settings.loginCleared": "ログインを解除しました",
-    "settings.loginEmpty": "先に Cookie を貼り付けてください"
+    "settings.loginEmpty": "先に Cookie を貼り付けてください",
+    "credit.reviewNeeded": "{n} 件は確認が必要です（照合が不確実）。行の「待確認」を押すと「歌詞を補完」ページで選べます"
   },
   "ko": {
     "app.name": "NCM Studio",
@@ -2527,6 +2531,7 @@
     "settings.loginHint": "브라우저에서 music.163.com에 로그인 → F12 → Application → Cookies → MUSIC_U 값을 (또는 쿠키 전체를) 복사해 붙여넣으세요. 이 PC에만 저장됩니다.",
     "settings.loginSaved": "로그인 정보를 저장했습니다",
     "settings.loginCleared": "로그인을 해제했습니다",
-    "settings.loginEmpty": "먼저 쿠키를 붙여넣으세요"
+    "settings.loginEmpty": "먼저 쿠키를 붙여넣으세요",
+    "credit.reviewNeeded": "{n}개 파일은 확인이 필요합니다(매칭 불확실). 행의 「대기」를 누르면 가사 페이지에서 고를 수 있습니다"
   }
 }
