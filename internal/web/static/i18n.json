@@ -511,7 +511,10 @@
     "run.retryGaveUp": "自动重试用完了，等一会儿手动再点一次",
     "run.rateLimitedToast": "{n} 个文件被限流：勾上「限流时自动重试」或稍后手动再跑",
     "lyrics.noneMarked": "网易云没有这首歌的歌词（已记住，扫描时不再选它；手动勾选仍会去查）",
-    "lyrics.noLyricsMarked": "{n} 个已确认无歌词"
+    "lyrics.noLyricsMarked": "{n} 个已确认无歌词",
+    "lyrics.markNoLyrics": "这歌没歌词",
+    "lyrics.markNoLyricsHint": "网易云没有这首的歌词：记下来，以后扫描不再选它（不会写任何东西进文件）",
+    "lyrics.markedNoLyrics": "已记为无歌词，扫描时不再选它"
   },
   "zh-TW": {
     "app.name": "NCM Studio",
@@ -1025,7 +1028,10 @@
     "run.retryGaveUp": "自動重試用完了，等一會兒手動再點一次",
     "run.rateLimitedToast": "{n} 個檔案被限流：勾上「限流時自動重試」或稍後手動再跑",
     "lyrics.noneMarked": "網易雲沒有這首歌的歌詞（已記住，掃描時不再選它；手動勾選仍會去查）",
-    "lyrics.noLyricsMarked": "{n} 個已確認無歌詞"
+    "lyrics.noLyricsMarked": "{n} 個已確認無歌詞",
+    "lyrics.markNoLyrics": "這歌沒歌詞",
+    "lyrics.markNoLyricsHint": "網易雲沒有這首的歌詞：記下來，以後掃描不再選它（不會寫任何東西進檔案）",
+    "lyrics.markedNoLyrics": "已記為無歌詞，掃描時不再選它"
   },
   "en": {
     "app.name": "NCM Studio",
@@ -1539,7 +1545,10 @@
     "run.retryGaveUp": "Automatic retries used up — run it again later",
     "run.rateLimitedToast": "{n} files were rate-limited: tick the retry box or run them again later",
     "lyrics.noneMarked": "the catalogue has no lyrics for this track (remembered: scans leave it out, ticking it by hand still runs it)",
-    "lyrics.noLyricsMarked": "{n} marked as having no lyrics"
+    "lyrics.noLyricsMarked": "{n} marked as having no lyrics",
+    "lyrics.markNoLyrics": "No lyrics for this",
+    "lyrics.markNoLyricsHint": "The catalogue has no lyrics for this track: remember it and stop offering the file (nothing is written into it)",
+    "lyrics.markedNoLyrics": "Marked as having no lyrics; scans will leave it out"
   },
   "ja": {
     "app.name": "NCM Studio",
@@ -2053,7 +2062,10 @@
     "run.retryGaveUp": "自動再試行の上限に達しました。しばらくしてから手動で再実行してください",
     "run.rateLimitedToast": "{n} 件が制限されました。「制限時は自動で再試行」をオンにするか、後で再実行してください",
     "lyrics.noneMarked": "この曲の歌詞はカタログにありません（記録済み。スキャンでは除外されますが、手動で選べば再取得します）",
-    "lyrics.noLyricsMarked": "{n} 件は歌詞なしと確認済み"
+    "lyrics.noLyricsMarked": "{n} 件は歌詞なしと確認済み",
+    "lyrics.markNoLyrics": "歌詞なし",
+    "lyrics.markNoLyricsHint": "この曲の歌詞はカタログにありません。記録して以降のスキャンで外します（ファイルには何も書きません）",
+    "lyrics.markedNoLyrics": "歌詞なしとして記録しました。スキャンでは選択されません"
   },
   "ko": {
     "app.name": "NCM Studio",
@@ -2567,6 +2579,9 @@
     "run.retryGaveUp": "자동 재시도를 모두 사용했습니다. 잠시 후 직접 다시 실행하세요",
     "run.rateLimitedToast": "{n}개가 제한되었습니다. 자동 재시도를 켜거나 나중에 다시 실행하세요",
     "lyrics.noneMarked": "이 곡의 가사가 카탈로그에 없습니다(기록됨. 스캔에서는 제외되지만 수동 선택 시 다시 조회합니다)",
-    "lyrics.noLyricsMarked": "{n}개는 가사 없음으로 확인됨"
+    "lyrics.noLyricsMarked": "{n}개는 가사 없음으로 확인됨",
+    "lyrics.markNoLyrics": "가사 없음",
+    "lyrics.markNoLyricsHint": "이 곡의 가사가 카탈로그에 없습니다. 기록해 두고 이후 스캔에서 제외합니다(파일에는 아무것도 쓰지 않습니다)",
+    "lyrics.markedNoLyrics": "가사 없음으로 기록했습니다. 스캔에서 제외됩니다"
   }
 }

@@ -162,6 +162,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/lyrics/cancel", s.handleLyricsCancel)
 	mux.HandleFunc("POST /api/lyrics/match", s.handleLyricsMatch)
 	mux.HandleFunc("POST /api/lyrics/apply", s.handleLyricsApply)
+	// "asked, no lyrics": a row the matcher could not settle and the user knows
+	// the catalogue has nothing for. Scanning then leaves the file alone.
+	mux.HandleFunc("POST /api/lyrics/none", s.handleLyricsNone)
+	mux.HandleFunc("POST /api/lyrics/none/clear", s.handleLyricsNoneClear)
 	// Reading one file's lyrics back, for the viewer the .lrc, AI and info
 	// pages all open.
 	mux.HandleFunc("GET /api/lyrics/view", s.handleLyricsView)

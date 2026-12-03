@@ -349,6 +349,49 @@ func (s *Server) handleLyricsMatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sug)
 }
 
+// handleLyricsNone records the user's own answer for a row the matcher could not
+// settle: the catalogue has no lyrics for this track, so stop offering it.
+//
+// It is deliberately a separate action from applying a candidate. Picking one of
+// the search results writes its id — which is the right thing when the id is in
+// doubt, and the wrong thing for a file whose track simply has no lyrics: the id
+// would be a guess and the lyrics would still be missing. This says "asked, no
+// words" without writing anything into the file.
+func (s *Server) handleLyricsNone(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: %v", err)
+		return
+	}
+	if strings.TrimSpace(req.Path) == "" {
+		writeError(w, http.StatusBadRequest, "no path")
+		return
+	}
+	if err := s.store.MarkNoLyrics(req.Path); err != nil {
+		writeError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"marked": true})
+}
+
+// handleLyricsNoneClear takes the mark back, for a user who wants the file
+// offered again (a wrong file, a catalogue that changed, a re-encoded track).
+func (s *Server) handleLyricsNoneClear(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: %v", err)
+		return
+	}
+	if strings.TrimSpace(req.Path) != "" {
+		s.store.ClearNoLyrics(req.Path)
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"marked": false})
+}
+
 // handleLyricsApply writes the candidate a person chose.
 //
 // The write is bounded by a semaphore because embedding copies the whole file:

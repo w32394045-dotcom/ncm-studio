@@ -4554,6 +4554,18 @@ function renderCandidates(li, path) {
     retry.disabled = L.running;
     retry.addEventListener("click", () => searchOne(path));
     head.appendChild(retry);
+
+    // "asked, no lyrics": the row is not a question about which recording this
+    // is, it is a track the catalogue has no words for. Picking a candidate
+    // would write an id nobody confirmed; this says what is actually true.
+    const none = document.createElement("button");
+    none.type = "button";
+    none.className = "btn btn-sm btn-quiet";
+    none.textContent = t("lyrics.markNoLyrics");
+    none.title = t("lyrics.markNoLyricsHint");
+    none.disabled = L.running;
+    none.addEventListener("click", () => markNoLyrics(path));
+    head.appendChild(none);
   }
   box.appendChild(head);
 
@@ -4612,6 +4624,32 @@ function buildCandidate(path, c, best) {
   // known.
   b.addEventListener("click", () => applyLyric(path, c));
   return b;
+}
+
+// markNoLyrics records the answer for a row the matcher could not settle: the
+// catalogue has no lyrics here. It writes nothing into the file, and a scan then
+// leaves it out; ticking it by hand still runs it, and lyrics arriving clear the
+// mark.
+async function markNoLyrics(path) {
+  L.busy.add(path);
+  patchLyricRow(path);
+  try {
+    await post("/api/lyrics/none", { path: path });
+    L.jobs.delete(path);
+    L.matches.delete(path);
+    L.selected.delete(path);
+    const e = L.byPath.get(path);
+    if (e) e.noLyrics = true;
+    patchLyricRow(path);
+    updateLyricSummary();
+    updateLyricBar();
+    toast(t("lyrics.markedNoLyrics"));
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    L.busy.delete(path);
+    patchLyricRow(path);
+  }
 }
 
 async function searchOne(path) {
@@ -5008,7 +5046,11 @@ function creditRow(e) {
 // shown as it arrived, which is still better than nothing.
 function creditReasonText(job) {
   switch (job.reason) {
-    case "already tagged": return t("credit.stateSkipped");
+    // "Already tagged" is not a different outcome from a file that was complete
+    // when the scan read it: both are files with nothing left to write, and the
+    // row's sub-line says 資訊完整 either way. Saying 本來就有 next to it read as
+    // two different verdicts on one row.
+    case "already tagged": return t("credit.complete");
     case "nothing to write for this file": return t("credit.nothingToWrite");
     case "rate-limited": return t("reason.rateLimited");
     // Everything else the matcher says is already translated for the lyrics
