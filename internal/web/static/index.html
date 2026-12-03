@@ -1342,6 +1342,8 @@ dialog.dlg-wide[open]{
         <label class="check"><input type="checkbox" id="creditFieldTitle" checked disabled><span data-i18n="credit.fieldTitle"></span></label>
         <label class="check"><input type="checkbox" id="creditFieldArtist" checked disabled><span data-i18n="credit.fieldArtist"></span></label>
         <label class="check"><input type="checkbox" id="creditFieldAlbum" checked disabled><span data-i18n="credit.fieldAlbum"></span></label>
+        <span class="spacer"></span>
+        <label class="check"><input type="checkbox" id="creditAutoRetry" checked><span data-i18n="credit.autoRetry"></span></label>
       </div>
 
       <div class="listhead">
@@ -4742,7 +4744,19 @@ const M = {
   batch: { total: 0, done: 0 },
   loaded: false,
   scanning: false,
+  // The rate-limit retry: a timer, the files it is waiting for, and how many
+  // times it has tried. See scheduleCreditRetry.
+  retryTimer: 0,
+  retryTick: 0,
+  retryEnds: 0,
+  retryRound: 0,
 };
+
+// CREDIT_RETRY_LIMIT bounds the automatic retries: the refusal usually lifts
+// after one or two minutes, and a wall that never lifts should stop asking
+// rather than keep a timer alive for the life of the page.
+const CREDIT_RETRY_LIMIT = 6;
+const CREDIT_RETRY_WAIT = 90; // seconds
 
 // The names the server expects, in the order the checkboxes appear.
 const CREDIT_FIELDS = ["id", "title", "artist", "album"];
@@ -4972,14 +4986,20 @@ function updateCreditBar() {
   }
 }
 
-async function startCredit() {
-  const paths = Array.from(M.selected);
-  if (!paths.length) { toast(t("run.nothingSelected"), "err"); return; }
+// startCredit asks for a batch. `paths` is what the automatic retry passes — the
+// files the catalogue refused — while a click passes nothing and means whatever
+// is ticked.
+async function startCredit(paths) {
+  cancelCreditRetry();
+  const auto = Array.isArray(paths);
+  if (!auto) M.retryRound = 0;
+  const list = auto ? paths : Array.from(M.selected);
+  if (!list.length) { toast(t("run.nothingSelected"), "err"); return; }
   const fields = creditWantedFields();
   if (fields === null) { toast(t("credit.noField"), "err"); return; }
   $("creditStart").disabled = true;
   try {
-    const r = await post("/api/credit/start", { paths: paths, fields: fields });
+    const r = await post("/api/credit/start", { paths: list, fields: fields });
     toast(t("credit.started", { n: r.queued }));
   } catch (err) {
     toast(t("run.startFailed", { msg: err.message }), "err");
@@ -4987,7 +5007,49 @@ async function startCredit() {
   }
 }
 
+// scheduleCreditRetry is the answer to a rate limit: the refusal is a window of
+// minutes, so the page waits it out and asks again, for the files that were
+// refused and nothing else. Bounded by CREDIT_RETRY_LIMIT, because a wall that
+// never lifts must not keep a timer alive for the life of the page.
+function scheduleCreditRetry(paths) {
+  cancelCreditRetry();
+  if (M.retryRound >= CREDIT_RETRY_LIMIT) {
+    M.retryRound = 0;
+    toast(t("credit.retryGaveUp"), "err");
+    return;
+  }
+  M.retryRound++;
+  M.retryPaths = paths;
+  M.retryEnds = Date.now() + CREDIT_RETRY_WAIT * 1000;
+  toast(t("credit.retryScheduled", { n: paths.length, sec: CREDIT_RETRY_WAIT, round: M.retryRound }), "warn");
+  M.retryTick = setInterval(paintCreditRetry, 1000);
+  paintCreditRetry();
+  M.retryTimer = setTimeout(() => {
+    const again = M.retryPaths;
+    cancelCreditRetry();
+    startCredit(again);
+  }, CREDIT_RETRY_WAIT * 1000);
+}
+
+function paintCreditRetry() {
+  const left = Math.max(0, Math.round((M.retryEnds - Date.now()) / 1000));
+  $("creditStage").textContent = t("credit.retryCountdown", { sec: left });
+  $("creditBar").hidden = true;
+}
+
+function cancelCreditRetry() {
+  clearTimeout(M.retryTimer);
+  clearInterval(M.retryTick);
+  M.retryTimer = 0;
+  M.retryTick = 0;
+  M.retryEnds = 0;
+  M.retryPaths = [];
+  if (!M.running) $("creditStage").textContent = "";
+}
+
 async function stopCredit() {
+  cancelCreditRetry();
+  M.retryRound = 0;
   $("creditStop").disabled = true;
   try {
     await post("/api/credit/cancel", {});
@@ -5008,12 +5070,23 @@ function finishCredit() {
     else if (j.state === "done") done++;
   });
   if (limited > 0) {
-    // The catalogue stopped answering, not the files being wrong. The searches
-    // that did get through are cached, so a second run a couple of minutes
-    // later continues from where this one stopped.
+    // The catalogue stopped answering, not the files being wrong. What did get
+    // through is cached, so a retry continues from where this one stopped —
+    // and with the box ticked this page waits the window out on its own.
+    const refused = [...M.jobs.values()]
+      .filter((j) => j.state === "skipped" && j.reason === "rate-limited")
+      .map((j) => j.path);
     toast(t("credit.rateLimitedToast", { n: limited }), "warn");
+    if ($("creditAutoRetry").checked && refused.length) {
+      scheduleCreditRetry(refused);
+    } else {
+      M.retryRound = 0;
+    }
   } else if (done || skipped || failed) {
+    M.retryRound = 0;
     toast(t("credit.finished", { done: done, skipped: skipped, failed: failed }), failed ? "err" : "ok");
+  } else {
+    M.retryRound = 0;
   }
   // The tags changed under the list, and the chips say what is still missing:
   // reading them back is a scan of the folder, not a rewrite of every file.
@@ -5084,7 +5157,7 @@ $("creditSelMissing").addEventListener("click", () => {
   renderCredit();
   updateCreditBar();
 });
-$("creditStart").addEventListener("click", startCredit);
+$("creditStart").addEventListener("click", () => startCredit());
 $("creditStop").addEventListener("click", stopCredit);
 
 /* ── .lrc page ──────────────────────────────────────────────────────────── */
