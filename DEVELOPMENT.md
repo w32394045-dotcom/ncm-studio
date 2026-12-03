@@ -94,6 +94,15 @@ node tools/check-static.cjs
   `refreshStates` 重扫时保留「文件还在列表里」的全部勾选，包括刚跑完的行。以前这两处会在一批
   结束时把勾选悄悄清掉，用户看到的是"任务还在跑，勾选没了"。界面想收窄选择就只走明确动作
   （「僅選未完成」）。
+- **搜索限流不是失败，是"稍后"**：网易云的搜索接口对同一客户端只放行几次，然后整段拒绝
+  （`lyric.ErrSearchRateLimited`，2 分钟起、失败翻倍）。批量里遇到它要返回 `job.Skipped` +
+  reason `"rate-limited"`（页面翻成「网易云限流，稍后再试」），**不要**当失败——否则一整批
+  全是红行，而实际查到的结果已经缓存、下一次接着走。别把登录墙（`ErrSearchUnavailable`）
+  也当限流：那不是等一会儿能好的事。
+- **一整张专辑只查一次**：`backfill` 的 `albumSearch` 用「专辑名 + 歌手」`client.Search(..., 50)`
+  拿到专辑曲目，再让每个文件用 `lyric.Decide` 在结果里认领自己（歌名/版本/时长都要对）。
+  目前只在 `CreditOnly`（补信息页）启用，那里是按整张专辑跑的；文件没专辑标签或在结果里
+  认不出自己时，退回按歌名搜索。
 - **「补信息」页是独立的池和处理器模式，不是补歌词的开关。** `backfill.Options.CreditOnly`
   让现有处理器在匹配完就停：不取歌词、不写 `.lrc`。每项要写哪几项由 `job.Item.Fields`
   （`id`/`title`/`artist`/`album`，空 = 全部）决定，`creditFields` 负责裁剪，`creditWantedMissing`

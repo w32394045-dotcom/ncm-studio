@@ -4166,6 +4166,7 @@ const REASON_KEYS = {
   "another version scored the same": "tie",
   "lyrics are off for this file": "off",
   "this track has no lyrics": "noLyrics",
+  "rate-limited": "rateLimited",
   // The .lrc page's refusals.
   "this file has no lyrics to write out": "noLyricsOut",
   "a .lrc is already there and it was not to be replaced": "lrcExists",
@@ -4898,6 +4899,7 @@ function creditReasonText(job) {
   switch (job.reason) {
     case "already tagged": return t("credit.stateSkipped");
     case "nothing to write for this file": return t("credit.nothingToWrite");
+    case "rate-limited": return t("reason.rateLimited");
     default: return job.reason || t("credit.stateSkipped");
   }
 }
@@ -4999,13 +5001,18 @@ async function stopCredit() {
 // finishCredit says what the batch did. A batch that changed nothing looks
 // exactly like a button that did nothing, so the numbers are the report.
 function finishCredit() {
-  let done = 0, skipped = 0, failed = 0;
+  let done = 0, skipped = 0, failed = 0, limited = 0;
   M.jobs.forEach((j) => {
     if (j.state === "failed") failed++;
-    else if (j.state === "skipped") skipped++;
+    else if (j.state === "skipped") { skipped++; if (j.reason === "rate-limited") limited++; }
     else if (j.state === "done") done++;
   });
-  if (done || skipped || failed) {
+  if (limited > 0) {
+    // The catalogue stopped answering, not the files being wrong. The searches
+    // that did get through are cached, so a second run a couple of minutes
+    // later continues from where this one stopped.
+    toast(t("credit.rateLimitedToast", { n: limited }), "warn");
+  } else if (done || skipped || failed) {
     toast(t("credit.finished", { done: done, skipped: skipped, failed: failed }), failed ? "err" : "ok");
   }
   // The tags changed under the list, and the chips say what is still missing:

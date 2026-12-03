@@ -699,3 +699,64 @@ func TestDifferentSongsKeepDifferentPools(t *testing.T) {
 		t.Errorf("both songs searched for %q", got[0])
 	}
 }
+
+// TestSearchRefusalIsSkippedNotFailed: when the search endpoint starts refusing,
+// the row says so instead of failing. A batch of a soundtrack album is more
+// searches than the endpoint allows in one window, and a failure per file both
+// reads as broken and buries the fact that the next run continues from the cache.
+func TestSearchRefusalIsSkippedNotFailed(t *testing.T) {
+	h := newHarness(t, store.LyricsEmbedAndFile)
+	h.cat.search = `{"msg":"操作频繁，请稍候再试","code":405}`
+
+	path := h.flac(t, "song.flac", &tag.Tags{Title: "Unknown Song", Artists: []string{"Someone"}})
+	res := run(t, h, &job.Item{ID: path, Path: path, Name: path})
+
+	if res.State != job.Skipped {
+		t.Fatalf("state = %v, want skipped (reason: %s)", res.State, res.Reason)
+	}
+	if res.Reason != rateLimitedReason {
+		t.Errorf("reason = %q, want %q", res.Reason, rateLimitedReason)
+	}
+	if len(h.cat.fetches()) != 0 {
+		t.Error("a refused search still fetched lyrics")
+	}
+}
+
+// TestCreditBatchSearchesOncePerAlbum: the tag page works through a folder, and
+// a folder is usually one album. One search for the album answers every file on
+// it, which is the difference between a batch that finishes and one that trips
+// the search endpoint's rate limit on track twelve.
+func TestCreditBatchSearchesOncePerAlbum(t *testing.T) {
+	h := newHarness(t, store.LyricsEmbed)
+	credit := Processor(Options{
+		Store:      h.store,
+		Clients:    func(string) *lyric.Client { return h.client },
+		CreditOnly: true,
+	})
+
+	momiji := h.flac(t, "momiji.flac", &tag.Tags{
+		Title: himegotoTitle, Artists: []string{"高野麻里佳"}, Album: "ひめごと*クライシスターズ",
+	})
+	kaede := h.flac(t, "kaede.flac", &tag.Tags{
+		Title: kaedeTitle, Artists: []string{"高野麻里佳"}, Album: "ひめごと*クライシスターズ",
+	})
+
+	want := map[string]int64{momiji: himegotoID, kaede: kaedeID}
+	for path, id := range want {
+		res, err := credit(context.Background(), &job.Item{ID: path, Path: path, Name: path},
+			func(string, int64, int64) {})
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if res.State != job.Done {
+			t.Fatalf("%s: state %v, reason %q", path, res.State, res.Reason)
+		}
+		if res.MusicID != id {
+			t.Errorf("%s: id = %d, want %d", path, res.MusicID, id)
+		}
+	}
+
+	if n := len(h.cat.searches()); n != 1 {
+		t.Errorf("searches = %d, want 1 album lookup for the whole album", n)
+	}
+}

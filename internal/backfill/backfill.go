@@ -58,6 +58,37 @@ func Processor(opts Options) job.Processor {
 		searches = NewSearcher()
 	}
 
+	// One search can answer a whole album. The endpoint matches album names as
+	// well as song names, so a soundtrack of twenty tracks is one request
+	// instead of twenty — which matters because the search endpoint refuses a
+	// client after a handful of requests, and twenty tracks is more than that
+	// in one window. Held for the life of the processor: the cache belongs to
+	// the batch, not to a file.
+	var albumMu sync.Mutex
+	albums := make(map[string][]lyric.Candidate)
+	albumSearch := func(ctx context.Context, client *lyric.Client, q lyric.Query) []lyric.Candidate {
+		album := strings.TrimSpace(q.Album)
+		if album == "" || len(q.Artists) == 0 {
+			return nil
+		}
+		key := lyric.GroupKey(lyric.Query{Title: album, Artists: q.Artists})
+		albumMu.Lock()
+		cands, ok := albums[key]
+		albumMu.Unlock()
+		if ok {
+			return cands
+		}
+		keyword := strings.TrimSpace(strings.Join(append([]string{album}, q.Artists...), " "))
+		list, err := client.Search(ctx, keyword, 50)
+		if err != nil {
+			return nil
+		}
+		albumMu.Lock()
+		albums[key] = list
+		albumMu.Unlock()
+		return list
+	}
+
 	return func(ctx context.Context, it *job.Item, report job.Reporter) (job.Result, error) {
 		cfg := opts.Store.Config()
 
@@ -126,36 +157,66 @@ func Processor(opts Options) job.Processor {
 			if q.Title == "" {
 				return job.Result{State: job.Review, Reason: "nothing in the name or tags to search for"}, nil
 			}
-			cands, err := searches.pool(ctx, client, q)
-			if err != nil {
-				return job.Result{}, err
+			// A tag batch usually works through one album, and the search
+			// endpoint matches album names too, so one request can answer every
+			// file on it. Only the tag page asks for this: its batches are whole
+			// folders and it is the page that ran into the rate limit.
+			if opts.CreditOnly && strings.TrimSpace(info.Album) != "" && len(info.Artists) > 0 {
+				if pool := albumSearch(ctx, client, q); len(pool) > 0 {
+					if d := lyric.Decide(q, pool, info.Duration, instrumentalFor(it, info)); d.Found && d.Auto {
+						musicID, tie = d.Best.MusicID, d.Tie
+						ranked = rank(q, pool, info.Duration)
+						credit = tag.Credit{
+							MusicID: musicID,
+							Title:   d.Best.Name,
+							Artists: d.Best.Artists,
+							Album:   d.Best.Album,
+						}
+					}
+				}
 			}
-			d := lyric.Decide(q, cands, info.Duration, instrumentalFor(it, info))
-			ranked = rank(q, cands, info.Duration)
-			if !d.Found {
-				return job.Result{
-					State:      job.Review,
-					Reason:     "no search result looked like this file",
-					Candidates: ranked,
-				}, nil
-			}
-			if !d.Auto {
-				// Everything needed to answer is carried back on the item, so
-				// the user's decision costs no second search.
-				return job.Result{
-					State:      job.Review,
-					Reason:     d.Reason,
-					MusicID:    d.Best.MusicID,
-					Candidates: ranked,
-				}, nil
-			}
-			musicID = d.Best.MusicID
-			tie = d.Tie
-			credit = tag.Credit{
-				MusicID: musicID,
-				Title:   d.Best.Name,
-				Artists: d.Best.Artists,
-				Album:   d.Best.Album,
+			if musicID <= 0 {
+				cands, err := searches.pool(ctx, client, q)
+				if err != nil {
+					// The search endpoint refuses for minutes once it has had
+					// enough requests. That is not this file's fault and not
+					// something retrying can fix, so the row says so and the batch
+					// goes on: every row after it fails in the client without a
+					// request, and the searches that did succeed are cached for the
+					// next run — which is how a big folder gets through in several
+					// goes instead of failing all at once.
+					if errors.Is(err, lyric.ErrSearchRateLimited) {
+						return job.Result{State: job.Skipped, Reason: rateLimitedReason}, nil
+					}
+					return job.Result{}, err
+				}
+				d := lyric.Decide(q, cands, info.Duration, instrumentalFor(it, info))
+				ranked = rank(q, cands, info.Duration)
+				if !d.Found {
+					return job.Result{
+						State:      job.Review,
+						Reason:     "no search result looked like this file",
+						Candidates: ranked,
+					}, nil
+				}
+				if !d.Auto {
+					// Everything needed to answer is carried back on the item, so
+					// the user's decision costs no second search.
+					return job.Result{
+						State:      job.Review,
+						Reason:     d.Reason,
+						MusicID:    d.Best.MusicID,
+						Candidates: ranked,
+					}, nil
+				}
+				musicID = d.Best.MusicID
+				tie = d.Tie
+				credit = tag.Credit{
+					MusicID: musicID,
+					Title:   d.Best.Name,
+					Artists: d.Best.Artists,
+					Album:   d.Best.Album,
+				}
 			}
 		}
 
@@ -198,6 +259,10 @@ func Processor(opts Options) job.Processor {
 		return res, nil
 	}
 }
+
+// rateLimitedReason is the item reason for a row the catalogue would not answer
+// for. The pages translate it; the string is what travels on the event.
+const rateLimitedReason = "rate-limited"
 
 // Outcome is what applying lyrics to one file did.
 //

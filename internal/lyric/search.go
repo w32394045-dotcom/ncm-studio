@@ -47,6 +47,12 @@ const searchCacheTTL = 30 * 24 * time.Hour
 // second is an answer.
 var ErrSearchUnavailable = errors.New("lyric: search is unavailable")
 
+// ErrSearchRateLimited reports the narrower case: the endpoint is throttling
+// this client and the same request will work again in a few minutes. Callers
+// that batch many files use it to say "not now" instead of "failed" — a wall
+// (the other kind of refusal) is not worth another run, but a rate limit is.
+var ErrSearchRateLimited = errors.New("lyric: search is rate-limited")
+
 // searchRefusal is a search failure together with whether asking again could
 // plausibly work.
 //
@@ -75,7 +81,17 @@ func (e *searchRefusal) Error() string {
 
 // Unwrap reports the refusal as the one sentinel a caller has to know about;
 // only the retry decision needs the finer distinction.
-func (e *searchRefusal) Unwrap() error { return ErrSearchUnavailable }
+func (e *searchRefusal) Unwrap() error { return e.err }
+
+// Is keeps ErrSearchUnavailable true for every refusal — existing callers ask
+// that question — while ErrSearchRateLimited answers only for the throttled
+// kind.
+func (e *searchRefusal) Is(target error) bool {
+	if target == ErrSearchRateLimited {
+		return e.retryable
+	}
+	return target == ErrSearchUnavailable || errors.Is(e.err, target)
+}
 
 func refuse(retryable bool, format string, args ...any) error {
 	return &searchRefusal{err: fmt.Errorf(format, args...), retryable: retryable}
