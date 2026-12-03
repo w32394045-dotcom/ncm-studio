@@ -1225,6 +1225,7 @@ dialog.dlg-wide[open]{
           <div class="runline"><b id="runCount">0 / 0</b><span class="runstage" id="runStage"></span></div>
           <div class="runbar" id="runBar" hidden><i id="runFill"></i></div>
         </div>
+        <label class="check" title=""><input type="checkbox" id="autoRetry" checked><span data-i18n="run.autoRetry"></span></label>
         <div class="workerstep" role="group" id="workerStep">
           <span class="workerstep-label" id="workerStepLabel" data-i18n="run.concurrency"></span>
           <button class="iconbtn iconbtn-sm" id="workerDown" type="button">
@@ -2317,8 +2318,19 @@ const S = {
   batchPaths: new Set(),
   // runPicked is what the running batch was queued with; see settlePick.
   runPicked: new Set(),
+  // The retry-after-a-rate-limit state; see scheduleConvertRetry.
+  retryTimer: 0,
+  retryTick: 0,
+  retryEnds: 0,
+  retryRound: 0,
+  retryPaths: [],
   meta: { version: "dev", commit: "", home: "", configDir: "", defaultWorkspace: "" },
 };
+
+// CONVERT_RETRY_LIMIT bounds the automatic retries: the refusal usually lifts
+// after a minute or two, and a wall that never lifts must not keep a timer alive.
+const CONVERT_RETRY_LIMIT = 6;
+const CONVERT_RETRY_WAIT = 90; // seconds
 
 const FALLBACK_LANGS = ["zh-CN", "zh-TW", "en", "ja", "ko"];
 const LANG_NAMES = {
@@ -3362,7 +3374,58 @@ $("startBtn").addEventListener("click", async () => {
 // there are rows already decrypted, the server answers needsAnswer instead of
 // starting a batch, and this is the one place the reply is collected and sent
 // back. The page decides nothing — it carries a question and an answer.
+// scheduleConvertRetry is what the conversion page does when the catalogue
+// refused to look some files up: the decryption happened, only the id (and so
+// the lyrics) did not, and those are worth another run once the cooldown lifts.
+// It retries just those sources, forced, because their outputs are already here.
+function scheduleConvertRetry(paths) {
+  cancelConvertRetry();
+  if (S.retryRound >= CONVERT_RETRY_LIMIT) {
+    S.retryRound = 0;
+    toast(t("run.retryGaveUp"), "err");
+    return;
+  }
+  S.retryRound++;
+  S.retryPaths = paths;
+  S.retryEnds = Date.now() + CONVERT_RETRY_WAIT * 1000;
+  toast(t("run.retryScheduled", { n: paths.length, sec: CONVERT_RETRY_WAIT, round: S.retryRound }), "warn");
+  S.retryTick = setInterval(paintConvertRetry, 1000);
+  paintConvertRetry();
+  S.retryTimer = setTimeout(() => {
+    const again = S.retryPaths;
+    cancelConvertRetry();
+    startConvert({ paths: again, force: true });
+  }, CONVERT_RETRY_WAIT * 1000);
+}
+
+function paintConvertRetry() {
+  const left = Math.max(0, Math.round((S.retryEnds - Date.now()) / 1000));
+  $("runStage").textContent = t("run.retryCountdown", { sec: left });
+}
+
+function cancelConvertRetry() {
+  clearTimeout(S.retryTimer);
+  clearInterval(S.retryTick);
+  S.retryTimer = 0;
+  S.retryTick = 0;
+  S.retryEnds = 0;
+  S.retryPaths = [];
+  if (!S.running) $("runStage").textContent = "";
+}
+
+// limitedPaths is this batch's rows the catalogue refused to search for.
+function limitedPaths() {
+  const out = [];
+  for (const p of S.batchPaths) {
+    const j = S.jobs.get(p);
+    if (j && j.searchLimited) out.push(p);
+  }
+  return out;
+}
 async function startConvert(body) {
+  const retry = !!body.force;
+  cancelConvertRetry();
+  if (!retry) S.retryRound = 0;
   $("startBtn").disabled = true;
   try {
     let r = await post("/api/convert", body);
@@ -3390,6 +3453,8 @@ async function startConvert(body) {
 }
 
 $("stopBtn").addEventListener("click", async () => {
+  cancelConvertRetry();
+  S.retryRound = 0;
   $("stopBtn").disabled = true;
   try {
     await post("/api/cancel", {});
@@ -4946,8 +5011,18 @@ function creditReasonText(job) {
 function patchCreditRow(path) {
   const li = M.rows.get(path);
   if (!li) return;
-  const e = M.byPath.get(path) || { path: path, name: path.split(/[\\/]/).pop() };
+  // What the file looks like *now*: the scan's copy says what it looked like when
+  // the folder was read, and a row that has just been written would otherwise
+  // go on saying "missing ID" under a chip that says it was filled.
+  const scanned = M.byPath.get(path) || { path: path, name: path.split(/[\\/]/).pop() };
   const job = M.jobs.get(path);
+  const e = Object.assign({}, scanned);
+  if (job && job.state === "done") {
+    if (job.creditTitle) e.title = job.creditTitle;
+    if (job.creditArtists && job.creditArtists.length) e.artists = job.creditArtists;
+    if (job.creditAlbum) e.album = job.creditAlbum;
+    if (job.musicId) e.musicId = job.musicId;
+  }
   const missing = creditMissing(e);
 
   const tags = li.querySelector(".item-sub .item-state");
@@ -7714,6 +7789,15 @@ function handleJobEvent(evt) {
         }
         if (skipped > 0) {
           toast(t("run.resultDetail", { done: decrypted, skipped: skipped, failed: failed }), failed ? "err" : "ok");
+        }
+      }
+      // Files the catalogue would not look up: with the box ticked the page
+      // waits the cooldown out and runs just those again.
+      if (was) {
+        const limited = limitedPaths();
+        if (limited.length) {
+          if ($("autoRetry").checked) scheduleConvertRetry(limited);
+          else toast(t("run.rateLimitedToast", { n: limited.length }), "warn");
         }
       }
       // A finished batch may have changed which files count as done.

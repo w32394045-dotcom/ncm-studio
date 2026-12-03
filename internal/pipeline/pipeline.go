@@ -104,6 +104,12 @@ type Result struct {
 	// Cached says nothing was written: the file this run would have produced is
 	// already in the output folder and the mode said to leave it alone.
 	Cached bool
+
+	// SearchLimited says the catalogue refused to search for this file because it
+	// had been asked too often. The conversion succeeded; only the identity and
+	// the lyrics are missing, and they are worth another try once the cooldown
+	// lifts — see the conversion page's retry.
+	SearchLimited bool
 }
 
 // Process decrypts one .ncm file into opts.OutputDir.
@@ -160,7 +166,10 @@ func Process(ctx context.Context, srcPath string, opts Options, report func(Prog
 			// matcher the backfill trusts; only a match it is sure of is used,
 			// because a guessed id would write the wrong artist and the wrong
 			// lyrics into a file whose owner cannot see that they are wrong.
-			id, warnings := searchAndFill(ctx, opts.Client, tags, pkg, c, srcPath)
+			id, warnings, limited := searchAndFill(ctx, opts.Client, tags, pkg, c, srcPath)
+			if limited {
+				res.SearchLimited = true
+			}
 			musicID = id
 			res.Warnings = append(res.Warnings, warnings...)
 		}
@@ -305,7 +314,7 @@ func displayName(meta *ncm.Meta, pkg lyric.Query, srcPath string) string {
 // lookup must not fail a conversion whose file is worth having. The tags it
 // does fill are only the empty ones — the same rule the file name fallback
 // follows — because the container's own metadata always wins.
-func searchAndFill(ctx context.Context, client *lyric.Client, tags *tag.Tags, pkg lyric.Query, c *ncm.Container, srcPath string) (int64, []string) {
+func searchAndFill(ctx context.Context, client *lyric.Client, tags *tag.Tags, pkg lyric.Query, c *ncm.Container, srcPath string) (int64, []string, bool) {
 	// The tags are the query when they say something, because they already
 	// combine the metadata with the file name; the name alone is the fallback
 	// for a file whose name parsed into nothing. A copy marker is dropped: it
@@ -315,7 +324,7 @@ func searchAndFill(ctx context.Context, client *lyric.Client, tags *tag.Tags, pk
 		q = pkg
 	}
 	if strings.TrimSpace(q.Title) == "" {
-		return 0, []string{"no song id, and nothing in the file name to search for"}
+		return 0, []string{"no song id, and nothing in the file name to search for"}, false
 	}
 
 	// A container without metadata has no duration either, so the length check
@@ -328,11 +337,15 @@ func searchAndFill(ctx context.Context, client *lyric.Client, tags *tag.Tags, pk
 
 	cands, err := lyric.SearchPool(ctx, client, q)
 	if err != nil {
-		return 0, []string{fmt.Sprintf("no song id; looking it up by name failed: %v", err)}
+		// A refusal is passed up as a warning like every other lookup failure,
+		// and flagged so the page can retry this file once the cooldown lifts
+		// rather than treating it as a file that simply has no match.
+		limited := errors.Is(err, lyric.ErrSearchRateLimited)
+		return 0, []string{fmt.Sprintf("no song id; looking it up by name failed: %v", err)}, limited
 	}
 	d := lyric.Decide(q, cands, duration, lyric.LooksInstrumental(filepath.Base(srcPath), tags.Title))
 	if !d.Auto || !d.Found || d.Best.MusicID <= 0 {
-		return 0, []string{fmt.Sprintf("no song id; looked up by name and was not sure: %s", d.Reason)}
+		return 0, []string{fmt.Sprintf("no song id; looked up by name and was not sure: %s", d.Reason)}, false
 	}
 
 	tags.MusicID = d.Best.MusicID
@@ -352,7 +365,7 @@ func searchAndFill(ctx context.Context, client *lyric.Client, tags *tag.Tags, pk
 		// album written here is one of two releases of the same recording.
 		warnings = append(warnings, "no song id; two releases of this recording scored the same, so the first search result was used")
 	}
-	return d.Best.MusicID, warnings
+	return d.Best.MusicID, warnings, false
 }
 
 // resolveOutput picks the destination file name, preferring the track's own

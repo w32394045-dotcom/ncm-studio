@@ -367,11 +367,14 @@ func writeCreditFields(info *tag.AudioInfo, credit tag.Credit, fields []string) 
 		return job.Result{}, fmt.Errorf("write tags: %w", err)
 	}
 	return job.Result{
-		State:   job.Done,
-		MusicID: want.MusicID,
-		Tags:    true,
-		Lyrics:  "none",
-		Reason:  "wrote the missing tags",
+		State:         job.Done,
+		MusicID:       want.MusicID,
+		Tags:          true,
+		Lyrics:        "none",
+		Reason:        "wrote the missing tags",
+		CreditTitle:   want.Title,
+		CreditArtists: want.Artists,
+		CreditAlbum:   want.Album,
 	}, nil
 }
 

@@ -111,6 +111,20 @@ type Item struct {
 	MusicID    int64   `json:"musicId,omitempty"`
 	Reason     string  `json:"reason,omitempty"`
 	Candidates []Match `json:"candidates,omitempty"`
+
+	// CreditTitle, CreditArtists and CreditAlbum are what a tag batch wrote for
+	// this file. They are carried on the event so the row can show the new
+	// identity the moment it is written, instead of keeping the scan's copy
+	// (which said the file was missing them) until the next scan.
+	CreditTitle   string   `json:"creditTitle,omitempty"`
+	CreditArtists []string `json:"creditArtists,omitempty"`
+	CreditAlbum   string   `json:"creditAlbum,omitempty"`
+
+	// SearchLimited says the catalogue refused to search for this file because
+	// it had been asked too often. The file itself is fine — the conversion or
+	// the write happened — and the page retries it after the cooldown instead of
+	// counting it as a failure.
+	SearchLimited bool `json:"searchLimited,omitempty"`
 }
 
 // Result is what a processor reports back for a finished item.
@@ -132,6 +146,12 @@ type Result struct {
 	MusicID    int64
 	Reason     string
 	Candidates []Match
+	// CreditTitle/Artists/Album are the identity a tag batch wrote; see Item.
+	CreditTitle   string
+	CreditArtists []string
+	CreditAlbum   string
+	// SearchLimited reports that the catalogue refused to search; see Item.
+	SearchLimited bool
 }
 
 // Reporter lets a processor publish progress while it runs.
@@ -281,6 +301,7 @@ func (p *Pool) Start(items []*Item) {
 		it.State = Pending
 		it.Done, it.Total, it.Error, it.Stage = 0, 0, "", ""
 		it.Output, it.LRC, it.Lyrics, it.Warn = "", "", "", ""
+		it.CreditTitle, it.CreditArtists, it.CreditAlbum, it.SearchLimited = "", nil, "", false
 		it.Tags = false
 		it.Removed, it.Cached = false, false
 		// The per-run answers are cleared; the per-file inputs — Path, Name,
@@ -452,6 +473,10 @@ func (p *Pool) worker(ctx context.Context, queue <-chan *Item) {
 				i.Candidates = res.Candidates
 				i.Removed = res.Removed
 				i.Cached = res.Cached
+				i.CreditTitle = res.CreditTitle
+				i.CreditArtists = res.CreditArtists
+				i.CreditAlbum = res.CreditAlbum
+				i.SearchLimited = res.SearchLimited
 				if len(res.Warnings) > 0 {
 					i.Warn = res.Warnings[0]
 				}

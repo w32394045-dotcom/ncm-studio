@@ -695,11 +695,12 @@ func makeProcessor(st *store.Store, caches *lyricCaches) job.Processor {
 		}
 
 		return job.Result{
-			Output:   res.OutputPath,
-			LRC:      res.LRCPath,
-			Lyrics:   lyricState,
-			Warnings: warnings,
-			Removed:  removed,
+			Output:        res.OutputPath,
+			LRC:           res.LRCPath,
+			Lyrics:        lyricState,
+			Warnings:      warnings,
+			Removed:       removed,
+			SearchLimited: res.SearchLimited,
 		}, nil
 	}
 }
