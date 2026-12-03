@@ -59,6 +59,10 @@ type audioEntry struct {
 	Album      string   `json:"album,omitempty"`
 	MusicID    int64    `json:"musicId,omitempty"`
 	DurationMS int64    `json:"durationMs,omitempty"`
+	// NoLyrics says the catalogue has no lyrics for this exact file, so a scan
+	// leaves it out of the batches that exist to fetch some. See
+	// store.NoLyricsMarked: the mark is advice, not a lock.
+	NoLyrics bool `json:"noLyrics,omitempty"`
 
 	// The platform's identifiers, for the info page: they are what the track
 	// can be looked up by elsewhere, and the only trace of where a file came
@@ -119,6 +123,14 @@ func (s *Server) handleAudio(w http.ResponseWriter, r *http.Request) {
 	// beside the audio would say a file has no .lrc while the import is about
 	// to find one in the folder the user keeps them in.
 	out := inspectAll(paths, s.store.Config().LCROutput)
+	// Files the catalogue has already been asked about: the pages that fetch
+	// lyrics leave them out of what they select, so a soundtrack folder does not
+	// spend the search allowance re-asking a question that was answered.
+	for i := range out {
+		if s.store.NoLyricsMarked(out[i].Path) {
+			out[i].NoLyrics = true
+		}
+	}
 	applyMinSize(out, s.store.ScanFilter(), statted)
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	writeJSON(w, http.StatusOK, out)

@@ -675,6 +675,18 @@ func makeProcessor(st *store.Store, caches *lyricCaches) job.Processor {
 			log.Printf("record %s: %v", it.Name, err)
 		}
 
+		// The catalogue's answer about this output's lyrics is worth keeping:
+		// the lyrics pages then leave the file out of their batches instead of
+		// asking the same question on every run.
+		switch lyricState {
+		case "none":
+			if err := st.MarkNoLyrics(res.OutputPath); err != nil {
+				log.Printf("mark no lyrics %s: %v", filepath.Base(res.OutputPath), err)
+			}
+		case "ok":
+			st.ClearNoLyrics(res.OutputPath)
+		}
+
 		// The source is deleted only when it was actually decrypted just now,
 		// never on the path above that short-circuits a file already done —
 		// that branch runs before anything has been read, and removing a file

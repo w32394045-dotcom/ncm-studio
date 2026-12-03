@@ -4307,7 +4307,7 @@ async function scanLyrics() {
     if (audioRoot() !== dir) saveConfig({ audioDir: dir });
     // What still needs lyrics is selected; what already has them stays out of
     // the way until it is asked for by hand.
-    L.selected = new Set(items.filter((e) => e.writable && !e.hasLyrics).map((e) => e.path));
+    L.selected = new Set(items.filter((e) => e.writable && !e.hasLyrics && !e.noLyrics).map((e) => e.path));
     renderLyrics();
     if (!items.length) toast(t("lyrics.empty"));
   } catch (err) {
@@ -4453,6 +4453,10 @@ function lyricStateText(job, e) {
   // that is out of reach only because of the minimum should say so, rather
   // than blame the container it is in.
   if (e && e.skipped) return e.skipped;
+  // The catalogue was asked and had no lyrics for this exact file. A scan
+  // leaves it out; ticking it by hand still runs it, and if the answer is the
+  // same the mark is simply written again.
+  if (e && e.noLyrics) return t("lyrics.noneMarked");
   if (e && !e.writable) return t("lyrics.readOnly");
   if (e && e.hasLyrics) return t("lyrics.hasLyrics");
   return t("lyrics.missing");
@@ -4487,7 +4491,8 @@ function patchLyricRow(path) {
 
   paintModeChip(li.querySelector(".modechip"), L.modes, path, locked || L.busy.has(path));
 
-  li.querySelector(".item-state").textContent = " · " + lyricStateText(job, e);
+  const stateText = lyricStateText(job, e);
+  li.querySelector(".item-state").textContent = stateText ? " · " + stateText : "";
 
   const bar = li.querySelector(".pbar");
   if (job && job.state === "running" && job.total > 0) {
@@ -4687,10 +4692,15 @@ function lyricCostText() {
 
 function updateLyricSummary() {
   const total = L.items.length;
-  const missing = L.items.filter((e) => e.writable && !e.hasLyrics).length;
+  // A file the catalogue has no lyrics for is not "missing lyrics" any more:
+  // it is answered. Counting it there is what made a soundtrack folder read as
+  // all-outstanding on every visit.
+  const missing = L.items.filter((e) => e.writable && !e.hasLyrics && !e.noLyrics).length;
+  const marked = L.items.filter((e) => e.noLyrics).length;
   const have = L.items.filter((e) => e.hasLyrics).length;
   let text = t("lyrics.found", { n: total, missing: missing });
   if (have) text += " · " + t("lyrics.haveLyrics", { n: have });
+  if (marked) text += " · " + t("lyrics.noLyricsMarked", { n: marked });
   if (L.selected.size) text += " · " + t("source.selected", { n: L.selected.size });
   $("lyricSummary").textContent = text;
 }
@@ -5295,7 +5305,12 @@ const LRC_OPS = ["export", "import"];
 // what "select what needs it" offers.
 function lrcNeeded(e) {
   if (!e || !e.writable) return false;
-  return R.op === "export" ? !!e.hasLyrics : !!e.hasLrc;
+  if (R.op === "export") {
+    // A file the catalogue has no lyrics for has nothing to export; it can
+    // still receive a .lrc (the import direction), so only export skips it.
+    return !!e.hasLyrics && !e.noLyrics;
+  }
+  return !!e.hasLrc;
 }
 
 async function scanLRC() {
@@ -5657,7 +5672,7 @@ function aiPolicy() {
 // when the policy says to redo them; under the other two it stays off the
 // queue until someone ticks its row by hand.
 function aiNeeded(e) {
-  if (!e || !e.writable || (!e.hasLyrics && !e.hasLrc)) return false;
+  if (!e || !e.writable || e.noLyrics || (!e.hasLyrics && !e.hasLrc)) return false;
   if (e.hasTranslation && aiPolicy() !== 2) return false;
   return true;
 }

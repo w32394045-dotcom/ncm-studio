@@ -235,6 +235,16 @@ func Processor(opts Options) job.Processor {
 		if err != nil {
 			return job.Result{}, err
 		}
+		// Remember what the catalogue said, so the next scan can leave this file
+		// alone instead of asking again. A file that gained lyrics loses the
+		// mark; the two are one fact and must not drift apart.
+		if out.Lyrics == "none" {
+			if err := opts.Store.MarkNoLyrics(info.Path); err != nil && opts.Log != nil {
+				opts.Log("mark no lyrics %s: %v", filepath.Base(info.Path), err)
+			}
+		} else {
+			opts.Store.ClearNoLyrics(info.Path)
+		}
 
 		res := job.Result{
 			State:      job.Done,

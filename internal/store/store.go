@@ -393,6 +393,11 @@ type Store struct {
 	// are not part of the settings.
 	keysOnce sync.Once
 	aiKeys   *aiKeys
+
+	// nlOnce guards the lazily loaded "the catalogue has no lyrics for this"
+	// record; see nolyrics.go.
+	nlOnce   sync.Once
+	noLyrics *noLyrics
 }
 
 // Open loads the store from dir, creating it when absent. A corrupt or

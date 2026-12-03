@@ -94,6 +94,12 @@ node tools/check-static.cjs
   `refreshStates` 重扫时保留「文件还在列表里」的全部勾选，包括刚跑完的行。以前这两处会在一批
   结束时把勾选悄悄清掉，用户看到的是"任务还在跑，勾选没了"。界面想收窄选择就只走明确动作
   （「僅選未完成」）。
+- **「没有歌词」也是一个答案，要记住，但只是建议不是锁。** `store.NoLyricsMarked` /
+  `MarkNoLyrics` / `ClearNoLyrics`，存 `<配置目录>/no-lyrics.json`，键是路径、值是写入时的
+  大小和 mtime（`pathKey` 折叠大小写/分隔符）——文件一改就重新问。写入点有两处：补歌词的
+  `Apply` 返回 `lyrics:"none"` 时（`ClearNoLyrics` 在拿到歌词时），以及转换处理器的
+  `lyricState == "none"` 时。`/api/audio` 把它作为 `noLyrics` 发给页面，页面只在**自动勾选**
+  时跳过它；手动勾选照旧执行，再得到 none 就把标记重写一遍。
 - **网易云登录凭据单独存文件，不进设置**：`<配置目录>/netease-cookie.json`（`store.Cookie` /
   `SetCookie` / `HasCookie`），和 `ai-keys.json` 同一个理由——设置文件会随 `/api/config` 发给
   浏览器，凭据不能跟着走；`/api/login/state` 只回答「有没有」。客户端在 `forWorkspace` 每次
