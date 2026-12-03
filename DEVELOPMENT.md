@@ -94,6 +94,11 @@ node tools/check-static.cjs
   `refreshStates` 重扫时保留「文件还在列表里」的全部勾选，包括刚跑完的行。以前这两处会在一批
   结束时把勾选悄悄清掉，用户看到的是"任务还在跑，勾选没了"。界面想收窄选择就只走明确动作
   （「僅選未完成」）。
+- **网易云登录凭据单独存文件，不进设置**：`<配置目录>/netease-cookie.json`（`store.Cookie` /
+  `SetCookie` / `HasCookie`），和 `ai-keys.json` 同一个理由——设置文件会随 `/api/config` 发给
+  浏览器，凭据不能跟着走；`/api/login/state` 只回答「有没有」。客户端在 `forWorkspace` 每次
+  取用时 `SetCookie`，所以保存后下一批就生效；`SetCookie` 同时清掉当时的搜索冷却，因为那是针对
+  匿名客户端的判断。请求头在 `client.go` / `search.go` 两处发出，改一处要记得另一处。
 - **搜索限流不是失败，是"稍后"**：网易云的搜索接口对同一客户端只放行几次，然后整段拒绝
   （`lyric.ErrSearchRateLimited`，2 分钟起、失败翻倍）。批量里遇到它要返回 `job.Skipped` +
   reason `"rate-limited"`（页面翻成「网易云限流，稍后再试」），**不要**当失败——否则一整批

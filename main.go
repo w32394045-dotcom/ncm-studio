@@ -131,7 +131,7 @@ func main() {
 	cfg := st.Config()
 	dirs.Scan, dirs.Output, dirs.Workspace = cfg.Dir, cfg.Output, cfg.Workspace
 
-	caches := &lyricCaches{}
+	caches := &lyricCaches{store: st}
 	pool := job.New(cfg.Workers, makeProcessor(st, caches))
 
 	// The lyrics backfill gets its own pool: starting a batch cancels whatever
@@ -556,6 +556,9 @@ type lyricCaches struct {
 	mu     sync.Mutex
 	dir    string
 	client *lyric.Client
+	// store is where the NetEase login cookie lives; a signed-in client gets a
+	// much larger search allowance, see store.Cookie.
+	store *store.Store
 }
 
 func (c *lyricCaches) forWorkspace(workspace string) *lyric.Client {
@@ -564,6 +567,11 @@ func (c *lyricCaches) forWorkspace(workspace string) *lyric.Client {
 	defer c.mu.Unlock()
 	if c.client == nil || c.dir != dir {
 		c.client, c.dir = lyric.NewClient(dir), dir
+	}
+	// Applied on every handout, so a cookie saved in the settings takes effect
+	// for the next file rather than at the next restart.
+	if c.store != nil {
+		c.client.SetCookie(c.store.Cookie())
 	}
 	return c.client
 }

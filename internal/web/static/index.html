@@ -1836,6 +1836,27 @@ dialog.dlg-wide[open]{
           </div>
         </div>
 
+        <!-- The optional NetEase login. It is here rather than on the page it
+             helps because it is a credential, not a preference: the search
+             endpoint allows an anonymous client only a handful of requests
+             before refusing it for minutes, and a session raises that. The
+             cookie is stored in a file of its own and never sent back to the
+             page — the page only learns whether one is set. -->
+        <div class="setting">
+          <div class="field">
+            <label for="loginCookie" data-i18n="settings.login"></label>
+            <div class="row-inline">
+              <input class="input mono" id="loginCookie" type="password" spellcheck="false"
+                     autocapitalize="off" autocorrect="off" autocomplete="off"
+                     data-i18n-attr="placeholder:settings.loginPlaceholder">
+              <button class="btn" id="loginSave" type="button" data-i18n="common.save"></button>
+              <button class="btn btn-quiet" id="loginClear" type="button" data-i18n="settings.loginClear"></button>
+            </div>
+            <p class="hint" id="loginState"></p>
+            <p class="hint" data-i18n="settings.loginHint"></p>
+          </div>
+        </div>
+
         <!-- Where the audio pages — lyrics, the lyric archive, translation,
              covers, info — look for files. Kept apart from the scan folder
              above, which is the .ncm a conversion reads: the decrypted audio
@@ -2636,6 +2657,7 @@ function showTab(name, opts) {
     if (!M.loaded || (opts && opts.reload)) scanCredit(false);
     loadCreditState();
   }
+  if (name === "settings") loadLoginState();
   if (name === "lrc") {
     syncDirField("lrcDir", "lrcRecursive");
     if (!R.loaded || (opts && opts.reload)) scanLRC();
@@ -7256,6 +7278,61 @@ $("coverRemove").addEventListener("click", async () => {
   if (ok) cover.remove();
 });
 
+
+/* ── Optional NetEase login ──────────────────────────────────────────────── */
+// A session cookie raises the search allowance, and the search endpoint is what
+// refuses first when a folder is being tagged. The cookie itself never comes
+// back from the server; the page only learns whether one is set.
+let loginSet = false;
+
+async function loadLoginState() {
+  try {
+    const st = await api("/api/login/state");
+    loginSet = !!st.set;
+  } catch (_) {
+    loginSet = false;
+  }
+  paintLoginState();
+}
+
+function paintLoginState() {
+  const el = $("loginState");
+  if (!el) return;
+  el.textContent = loginSet ? t("settings.loginSet") : t("settings.loginNotSet");
+  el.classList.toggle("linky", false);
+  const clear = $("loginClear");
+  if (clear) clear.disabled = !loginSet;
+}
+
+$("loginSave").addEventListener("click", async () => {
+  const box = $("loginCookie");
+  const v = box.value.trim();
+  if (!v) { toast(t("settings.loginEmpty"), "err"); return; }
+  try {
+    await post("/api/login/save", { cookie: v });
+    box.value = "";
+    loginSet = true;
+    paintLoginState();
+    toast(t("settings.loginSaved"));
+  } catch (err) {
+    toast(t("run.startFailed", { msg: err.message }), "err");
+  }
+});
+
+$("loginClear").addEventListener("click", async () => {
+  try {
+    await post("/api/login/clear", {});
+    loginSet = false;
+    paintLoginState();
+    toast(t("settings.loginCleared"));
+  } catch (err) {
+    toast(t("run.startFailed", { msg: err.message }), "err");
+  }
+});
+
+loadLoginState();
+
+
 /* ── Settings wiring ────────────────────────────────────────────────────── */
 $("srcBrowse").addEventListener("click", async () => {
   const p = await chooseDir(S.cfg.dir || S.meta.home);
@@ -7301,6 +7378,7 @@ $("setWorkBrowse").addEventListener("click", async () => {
   $("setWork").value = p;
   saveConfig({ workspace: p });
 });
+
 
 /* ── Settings wiring ────────────────────────────────────────────────────── */
 $("setDir").addEventListener("change", () => saveConfig({ dir: $("setDir").value.trim() }));
@@ -7726,6 +7804,8 @@ async function boot() {
   // A backfill that is still running, or that stopped on a decision waiting on
   // a person, comes back with the page rather than being lost with it.
   await loadLyricState();
+  // Only whether a login is saved: the cookie itself never leaves the server.
+  loadLoginState();
 
   // This browser's own state comes back before anything is rendered, so the
   // first paint is already the tab and settings the user left behind.

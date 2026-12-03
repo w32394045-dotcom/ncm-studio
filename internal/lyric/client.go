@@ -134,6 +134,32 @@ type Client struct {
 	// SearchCooldown; both are guarded by mu.
 	searchBlockedUntil time.Time
 	searchPenalty      time.Duration
+
+	// cookie is the NetEase login cookie, when one was saved; guarded by mu.
+	// A signed-in client is allowed far more searches than an anonymous one,
+	// and the search endpoint is what refuses first.
+	cookie string
+}
+
+// SetCookie sets the login cookie sent with every request, or clears it.
+//
+// It also forgives an active search cooldown: the cooldown is a decision about
+// an anonymous client, and the next request with a session is a different
+// question. Without this, a user who signs in during a batch would still be
+// refused for the rest of the window.
+func (c *Client) SetCookie(v string) {
+	c.mu.Lock()
+	c.cookie = strings.TrimSpace(v)
+	c.searchPenalty = 0
+	c.searchBlockedUntil = time.Time{}
+	c.mu.Unlock()
+}
+
+// loginCookie is the cookie to send, read under the same lock that guards it.
+func (c *Client) loginCookie() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cookie
 }
 
 // NewClient returns a client caching under cacheDir.
@@ -272,6 +298,9 @@ func (c *Client) doRequest(ctx context.Context, musicID int64) (*Lyrics, error) 
 	req.Header.Set("User-Agent", c.UserAgent)
 	req.Header.Set("Referer", "https://music.163.com/")
 	req.Header.Set("Accept", "application/json, text/plain, */*")
+	if v := c.loginCookie(); v != "" {
+		req.Header.Set("Cookie", v)
+	}
 
 	client := c.HTTP
 	if client == nil {

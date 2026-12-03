@@ -18,14 +18,16 @@ type searchStub struct {
 	body   string
 	status int
 
-	mu    sync.Mutex
-	asked []string
-	n     int
+	mu      sync.Mutex
+	asked   []string
+	cookies []string
+	n       int
 }
 
 func (s *searchStub) RoundTrip(req *http.Request) (*http.Response, error) {
 	s.mu.Lock()
 	s.asked = append(s.asked, req.URL.String())
+	s.cookies = append(s.cookies, req.Header.Get("Cookie"))
 	s.n++
 	s.mu.Unlock()
 
@@ -84,6 +86,41 @@ func searchClient(t *testing.T, stub *searchStub) *Client {
 	c.MinInterval = 0
 	c.SearchMinInterval = 0
 	return c
+}
+
+// TestSearchSendsTheLoginCookie: a saved NetEase session travels with the
+// search request, which is the whole point of saving it — a signed-in client is
+// allowed more searches than an anonymous one.
+func TestSearchSendsTheLoginCookie(t *testing.T) {
+	stub := &searchStub{body: searchBody}
+	c := searchClient(t, stub)
+	c.SetCookie("MUSIC_U=abc123")
+
+	if _, err := c.Search(context.Background(), "anything", 10); err != nil {
+		t.Fatal(err)
+	}
+	stub.mu.Lock()
+	first := ""
+	if len(stub.cookies) > 0 {
+		first = stub.cookies[0]
+	}
+	stub.mu.Unlock()
+	if first != "MUSIC_U=abc123" {
+		t.Fatalf("cookie header = %q, want the saved one", first)
+	}
+
+	// Clearing it stops sending, which is what the settings page's clear button
+	// means.
+	c.SetCookie("")
+	if _, err := c.Search(context.Background(), "another", 10); err != nil {
+		t.Fatal(err)
+	}
+	stub.mu.Lock()
+	last := stub.cookies[len(stub.cookies)-1]
+	stub.mu.Unlock()
+	if last != "" {
+		t.Errorf("cookie header = %q after clearing, want none", last)
+	}
 }
 
 func TestSearchParsesCandidates(t *testing.T) {

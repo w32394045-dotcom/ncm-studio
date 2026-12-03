@@ -189,6 +189,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/credit/start", s.handleCreditStart)
 	mux.HandleFunc("POST /api/credit/cancel", s.handleCreditCancel)
 
+	// The optional NetEase login, from the settings page: a session cookie that
+	// raises the search allowance. Never sent back to the page, only whether it
+	// is set.
+	mux.HandleFunc("GET /api/login/state", s.handleLoginState)
+	mux.HandleFunc("POST /api/login/save", s.handleLoginSave)
+	mux.HandleFunc("POST /api/login/clear", s.handleLoginClear)
+
 	mux.HandleFunc("GET /api/browse", s.handleBrowse)
 	mux.HandleFunc("POST /api/mkdir", s.handleMkdir)
 	mux.HandleFunc("POST /api/rename", s.handleRename)

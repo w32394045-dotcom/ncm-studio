@@ -357,6 +357,9 @@ func (c *Client) searchAt(ctx context.Context, endpoint string, q url.Values) ([
 	req.Header.Set("User-Agent", c.UserAgent)
 	req.Header.Set("Referer", "https://music.163.com/")
 	req.Header.Set("Accept", "application/json, text/plain, */*")
+	if v := c.loginCookie(); v != "" {
+		req.Header.Set("Cookie", v)
+	}
 
 	client := c.HTTP
 	if client == nil {
