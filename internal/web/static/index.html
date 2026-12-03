@@ -2966,22 +2966,17 @@ function patchRow(path, partial) {
   paintModeChip(li.querySelector(".modechip"), S.modes, path, S.running);
 
   const state = job ? job.state : (info.done ? "done" : "new");
-  const was = li.dataset.state;
   li.dataset.state = state;
 
-  // A row the batch has settled has nothing left to queue: leaving it ticked
-  // means the next batch runs it again, which is a second decryption of a file
-  // that is already done. It happens the moment the row finishes rather than
-  // when the whole batch does, because a long batch with every finished row
-  // still ticked reads as if nothing has happened yet.
-  let letGo = false;
-  settlePick(S, path, was, job ? state : "", () => { letGo = true; });
-  if (letGo) {
-    cb.checked = false;
-    if (S.pick.on) li.classList.remove("picked");
-    updateSummary();
-    updateActionBar();
-  }
+  // A settled row keeps its tick. The tick is the selection the user made, and
+  // what happened to the file is already on the row's own chip and progress
+  // bar; a batch whose rows un-tick themselves one by one reads as if the
+  // selection had been thrown away — which is exactly how it was reported.
+  // Nothing is queued twice by leaving it ticked: whether the destination file
+  // is written again is the setting's decision (skip leaves it, overwrite
+  // rewrites it), so a tick no longer means "decrypt this from scratch".
+  // The lyrics, .lrc and translation pages still drop a settled row from their
+  // selection: their batches offer a per-row choice a settled row has answered.
 
   // Past that, selection is owned by renderFiles and the change handler; a
   // patch never re-derives it. A row the size filter left out cannot be picked
@@ -7161,13 +7156,14 @@ function refreshStates() {
       const files = await api("/api/files?dir=" + encodeURIComponent(dir) + "&recursive=" + recursive);
       const prevSel = new Set(S.selected);
       S.files = files;
-      S.selected = new Set();
-      // What was ticked and is still waiting stays ticked; nothing else is
-      // added. Selecting the undone files again here would undo every tick
-      // somebody deliberately cleared before starting a run.
-      for (const f of files) {
-        if (f.state !== "done" && prevSel.has(f.path)) S.selected.add(f.path);
-      }
+      // A rescan keeps every tick whose file is still listed — including the
+      // rows a batch has just finished. Dropping the finished ones here is what
+      // made a run look like it had thrown the selection away: the ticks went
+      // out a few hundred milliseconds after the last progress event, with
+      // nothing on screen to explain it. "仅选未完成" is the way to narrow a
+      // selection; a rescan is not.
+      const listed = new Set(files.map((f) => f.path));
+      S.selected = new Set([...prevSel].filter((p) => listed.has(p)));
       renderFiles();
       const ok = files.filter((f) => S.jobs.get(f.path) && S.jobs.get(f.path).state === "done").length;
       const fail = files.filter((f) => S.jobs.get(f.path) && S.jobs.get(f.path).state === "failed").length;
