@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -161,6 +162,18 @@ func main() {
 	lrcPool := job.New(slowWorkers, backfill.LRCProcessor(backfill.LRCOptions{Store: st}))
 	aiPool := job.New(slowWorkers, backfill.AIProcessor(backfill.AIOptions{Store: st}))
 
+	// The "fill in the tags" page gets a pool of its own too: it rewrites whole
+	// files for an id or an album, which is neither a conversion nor a lyrics
+	// fetch, and starting it must not stop either of those. It shares the
+	// searcher so that a file already looked up costs no second request.
+	creditPool := job.New(slowWorkers, backfill.Processor(backfill.Options{
+		Store:      st,
+		Clients:    caches.forWorkspace,
+		Searcher:   searcher,
+		Log:        log.Printf,
+		CreditOnly: true,
+	}))
+
 	// Records are held for a couple of seconds rather than rewriting the file
 	// once per track, so the end of a batch is when the last of them has to go
 	// out. Shutdown below covers the rest.
@@ -175,6 +188,7 @@ func main() {
 		Lyrics:  lyricPool,
 		LRC:     lrcPool,
 		AI:      aiPool,
+		Credit:  creditPool,
 	}, searcher, caches.forWorkspace, buildVersion)
 	// The revision is shown in the about panel beside the version; both are
 	// stamped at link time by the release build.
@@ -183,9 +197,20 @@ func main() {
 	// be reachable. If something else owns it, walking forward is the difference
 	// between the program starting and the user double-clicking an exe that
 	// closes before it shows anything.
-	ln, actualPort, err := pickListener(*host, *port)
-	if err != nil {
-		startupFatal(dirs, "server: %v", err)
+	// With no -port given, the UI lands somewhere in one documented range rather
+	// than on 8080: two copies of the program, or anything else that owns 8080,
+	// turned the old default into a walk forward through ports the user then had
+	// to remember. With -port given, the flag is obeyed to the letter.
+	var ln net.Listener
+	var actualPort int
+	var listenErr error
+	if flagPassed("port") {
+		ln, actualPort, listenErr = pickListener(*host, *port)
+	} else {
+		ln, actualPort, listenErr = pickRandomListener(*host, portRangeLo, portRangeHi)
+	}
+	if listenErr != nil {
+		startupFatal(dirs, "server: %v", listenErr)
 	}
 	httpSrv := &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", *host, actualPort),
@@ -204,7 +229,7 @@ func main() {
 	if *host != "127.0.0.1" && *host != "localhost" {
 		log.Printf("  note: bound to %s — anyone on this network can reach the UI", *host)
 	}
-	if actualPort != *port && *port != 0 {
+	if flagPassed("port") && actualPort != *port && *port != 0 {
 		log.Printf("  note: port %d is in use; using %d instead", *port, actualPort)
 	}
 	log.Printf("open http://%s", displayAddr(*host, actualPort))
@@ -403,6 +428,41 @@ func writableDir(dir string) error {
 	f.Close()
 	os.Remove(name)
 	return nil
+}
+
+// A run without -port picks its port from this range. A fixed default is what
+// made a second copy of this program (or anything else that already owned 8080)
+// walk forward through ports the user then had to read off a log line. The
+// browser the program opens carries the URL either way.
+const (
+	portRangeLo = 8000
+	portRangeHi = 9000
+)
+
+// pickRandomListener binds a free port in [lo, hi], starting at a random point so
+// that two runs started together do not walk the same path through the range.
+// When every port in it is taken the OS is asked instead: a port outside the
+// documented range is still better than refusing to start.
+func pickRandomListener(host string, lo, hi int) (net.Listener, int, error) {
+	span := hi - lo + 1
+	if span <= 0 {
+		return pickListener(host, 0)
+	}
+	start := lo + rand.IntN(span)
+	for i := 0; i < span; i++ {
+		p := lo + (start-lo+i)%span
+		ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(p)))
+		if err != nil {
+			continue
+		}
+		actual, err := listenerPort(ln)
+		if err != nil {
+			ln.Close()
+			continue
+		}
+		return ln, actual, nil
+	}
+	return pickListener(host, 0)
 }
 
 // pickListener binds host:port, walking up to nine ports further when the one

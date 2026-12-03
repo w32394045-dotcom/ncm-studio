@@ -1117,6 +1117,10 @@ dialog.dlg-wide[open]{
       <svg class="icon icon-sm" aria-hidden="true"><use href="#i-file-text"/></svg>
       <span data-i18n="nav.lyrics"></span>
     </button>
+    <button class="tab" role="tab" id="tab-credit" data-tab="credit" aria-selected="false">
+      <svg class="icon icon-sm" aria-hidden="true"><use href="#i-pencil"/></svg>
+      <span data-i18n="nav.credit"></span>
+    </button>
     <button class="tab" role="tab" id="tab-lrc" data-tab="lrc" aria-selected="false">
       <svg class="icon icon-sm" aria-hidden="true"><use href="#i-subtitles"/></svg>
       <span data-i18n="nav.lrc"></span>
@@ -1307,6 +1311,78 @@ dialog.dlg-wide[open]{
   </section>
 
   <!-- ── .lrc files ───────────────────────────────────────────────────── -->
+  <!-- ── Fill in the tags ─────────────────────────────────────────────── -->
+  <section class="panel" id="panel-credit" role="tabpanel" aria-labelledby="tab-credit" hidden>
+    <div class="card">
+      <div class="card-head">
+        <h2 data-i18n="credit.title"></h2>
+        <span class="spacer"></span>
+        <span class="hint" data-i18n="credit.lead"></span>
+      </div>
+      <div class="toolbar" style="border-top:1px solid var(--border);margin-top:12px">
+        <div class="row-inline" style="flex:1 1 260px">
+          <input class="input mono" id="creditDir" spellcheck="false" autocapitalize="off"
+                 autocorrect="off" data-i18n-attr="aria-label:source.dir">
+          <button class="btn" id="creditBrowse" type="button">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#i-folder"/></svg>
+            <span data-i18n="common.browse"></span>
+          </button>
+        </div>
+        <label class="check"><input type="checkbox" id="creditRecursive"><span data-i18n="source.recursive"></span></label>
+        <button class="btn btn-primary" id="creditScanBtn" type="button">
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-search"/></svg>
+          <span data-i18n="source.scan"></span>
+        </button>
+      </div>
+
+      <div class="toolbar tight">
+        <span class="hint" data-i18n="credit.fields"></span>
+        <label class="check"><input type="checkbox" id="creditAll" checked><span data-i18n="credit.fieldAll"></span></label>
+        <label class="check"><input type="checkbox" id="creditFieldID" checked disabled><span data-i18n="credit.fieldID"></span></label>
+        <label class="check"><input type="checkbox" id="creditFieldTitle" checked disabled><span data-i18n="credit.fieldTitle"></span></label>
+        <label class="check"><input type="checkbox" id="creditFieldArtist" checked disabled><span data-i18n="credit.fieldArtist"></span></label>
+        <label class="check"><input type="checkbox" id="creditFieldAlbum" checked disabled><span data-i18n="credit.fieldAlbum"></span></label>
+      </div>
+
+      <div class="listhead">
+        <span id="creditSummary"></span>
+        <span class="spacer"></span>
+        <button class="btn btn-sm btn-quiet" id="creditSelMissing" type="button" data-i18n="credit.selectMissing"></button>
+        <button class="btn btn-sm btn-quiet" id="creditSelAll" type="button" data-i18n="source.selectAll"></button>
+        <button class="btn btn-sm btn-quiet" id="creditSelNone" type="button" data-i18n="source.selectNone"></button>
+      </div>
+
+      <ul class="filelist" id="creditList" aria-live="polite"></ul>
+      <div class="empty" id="creditEmpty" hidden>
+        <svg class="icon icon-lg" aria-hidden="true"><use href="#i-music"/></svg>
+        <p class="empty-title" data-i18n="credit.empty"></p>
+        <p class="empty-hint" data-i18n="credit.emptyHint"></p>
+      </div>
+      <div class="empty" id="creditScanning" hidden>
+        <span class="spin" aria-hidden="true"></span>
+        <p class="empty-title" data-i18n="credit.scanningTitle"></p>
+        <p class="empty-hint" data-i18n="source.scanningHint"></p>
+      </div>
+    </div>
+
+    <div class="actionbar">
+      <div class="inner">
+        <div class="runinfo">
+          <div class="runline"><b id="creditCount">0 / 0</b><span class="runstage" id="creditStage"></span></div>
+          <div class="runbar" id="creditBar" hidden><i id="creditFill"></i></div>
+        </div>
+        <button class="btn btn-primary" id="creditStart" type="button">
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg>
+          <span class="lbl" data-i18n="credit.start"></span>
+        </button>
+        <button class="btn btn-danger" id="creditStop" type="button" hidden>
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-stop"/></svg>
+          <span class="lbl" data-i18n="run.stop"></span>
+        </button>
+      </div>
+    </div>
+  </section>
+
   <section class="panel" id="panel-lrc" role="tabpanel" aria-labelledby="tab-lrc" hidden>
     <div class="card">
       <div class="card-head">
@@ -2525,6 +2601,7 @@ function rootLabel(r) {
 const PANELS = {
   convert: "panel-convert",
   lyrics: "panel-lyrics",
+  credit: "panel-credit",
   lrc: "panel-lrc",
   ai: "panel-ai",
   covers: "panel-covers",
@@ -2551,6 +2628,11 @@ function showTab(name, opts) {
   if (name === "lyrics") {
     syncDirField("lyricDir", "lyricRecursive");
     if (!L.loaded || (opts && opts.reload)) scanLyrics();
+  }
+  if (name === "credit") {
+    syncDirField("creditDir", "creditRecursive");
+    if (!M.loaded || (opts && opts.reload)) scanCredit(false);
+    loadCreditState();
   }
   if (name === "lrc") {
     syncDirField("lrcDir", "lrcRecursive");
@@ -4643,6 +4725,360 @@ function paintStateChip(chip, state) {
     default: chip.textContent = t("state.pending"); chip.hidden = true;
   }
 }
+
+/* ── Fill in the tags ────────────────────────────────────────────────────── */
+// The page for a library whose ids and albums are missing: it matches a file to
+// its catalogue track and writes the parts of the identity the file does not
+// have. No lyrics are fetched, so one file is one search and one rewrite.
+const M = {
+  items: [],
+  byPath: new Map(),
+  rows: new Map(),
+  jobs: new Map(),
+  selected: new Set(),
+  runPicked: new Set(),
+  running: false,
+  batch: { total: 0, done: 0 },
+  loaded: false,
+  scanning: false,
+};
+
+// The names the server expects, in the order the checkboxes appear.
+const CREDIT_FIELDS = ["id", "title", "artist", "album"];
+
+function creditFieldBox(f) {
+  // The id box is spelled the way the page reads it, not the way the field name
+  // would capitalise: "ID" is an initialism everywhere else in this UI.
+  if (f === "id") return $("creditFieldID");
+  return $("creditField" + f.charAt(0).toUpperCase() + f.slice(1));
+}
+
+function creditFieldLabel(f) {
+  switch (f) {
+    case "id": return "ID";
+    case "title": return t("credit.fieldTitle");
+    case "artist": return t("credit.fieldArtist");
+    default: return t("credit.fieldAlbum");
+  }
+}
+
+// creditWantedFields is what the request says to write: an empty list means
+// everything, which is what "全部" is. Nothing ticked is not "everything" — it
+// is a batch that would write nothing, so it is refused before it is sent.
+function creditWantedFields() {
+  if ($("creditAll").checked) return [];
+  const picked = CREDIT_FIELDS.filter((f) => creditFieldBox(f).checked);
+  return picked.length ? picked : null;
+}
+
+// creditMissing is what the row says is missing, and what "仅选需要补的" picks.
+function creditMissing(e) {
+  const out = [];
+  if (!e || !e.musicId) out.push("id");
+  if (!e || !String(e.title || "").trim()) out.push("title");
+  if (!e || !(e.artists || []).length) out.push("artist");
+  if (!e || !String(e.album || "").trim()) out.push("album");
+  return out;
+}
+
+function creditSyncAllBox() {
+  const all = $("creditAll").checked;
+  CREDIT_FIELDS.forEach((f) => {
+    const box = creditFieldBox(f);
+    if (all) box.checked = true;
+    box.disabled = all;
+  });
+}
+
+function paintCreditEmpty() {
+  const waiting = M.scanning && M.items.length === 0;
+  $("creditScanning").hidden = !waiting;
+  $("creditEmpty").hidden = waiting || M.items.length > 0;
+}
+
+async function scanCredit(keepSelection) {
+  const dir = $("creditDir").value.trim() || audioRoot();
+  if (!dir) return;
+  const btn = $("creditScanBtn");
+  const label = btn.querySelector("span");
+  const prev = label.textContent;
+  btn.disabled = true;
+  label.textContent = t("source.scanning");
+  M.scanning = true;
+  paintCreditEmpty();
+  try {
+    const recursive = $("creditRecursive").checked ? "1" : "0";
+    const items = await api("/api/audio?dir=" + encodeURIComponent(dir) + "&recursive=" + recursive);
+    const prevSel = new Set(M.selected);
+    M.items = items;
+    M.byPath = new Map(items.map((e) => [e.path, e]));
+    M.loaded = true;
+    if (audioRoot() !== dir) saveConfig({ audioDir: dir });
+    // What is missing something is selected; a file that already carries all of
+    // it is left for the user to tick by hand.
+    if (keepSelection) {
+      const listed = new Set(items.map((e) => e.path));
+      M.selected = new Set([...prevSel].filter((p) => listed.has(p)));
+    } else {
+      M.selected = new Set(items.filter((e) => e.writable && creditMissing(e).length).map((e) => e.path));
+    }
+    renderCredit();
+    updateCreditBar();
+    if (!items.length) toast(t("credit.empty"));
+  } catch (err) {
+    toast(t("source.scanFailed", { msg: err.message }), "err");
+  } finally {
+    btn.disabled = false;
+    label.textContent = prev;
+    M.scanning = false;
+    paintCreditEmpty();
+  }
+}
+
+function renderCredit() {
+  const list = $("creditList");
+  M.rows.clear();
+  list.innerHTML = "";
+  for (const e of M.items) list.appendChild(creditRow(e));
+  list.hidden = M.items.length === 0;
+  updateCreditSummary();
+  paintCreditEmpty();
+}
+
+function creditRow(e) {
+  const li = document.createElement("li");
+  li.className = "item";
+  li.dataset.path = e.path;
+
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.className = "item-check";
+  cb.checked = M.selected.has(e.path);
+  cb.setAttribute("aria-label", e.name);
+  cb.addEventListener("change", () => {
+    if (cb.checked) M.selected.add(e.path);
+    else M.selected.delete(e.path);
+    updateCreditSummary();
+    updateCreditBar();
+  });
+
+  const icon = document.createElement("span");
+  icon.className = "item-icon";
+  icon.innerHTML = '<svg class="icon icon-sm" aria-hidden="true"><use href="#i-music"/></svg>';
+
+  const main = document.createElement("div");
+  main.className = "item-main";
+  const nm = document.createElement("div");
+  nm.className = "item-name";
+  nm.textContent = e.name;
+  nm.title = e.name;
+  const sub = document.createElement("div");
+  sub.className = "item-sub";
+  const tags = document.createElement("span");
+  tags.className = "item-state";
+  sub.appendChild(tags);
+  main.append(nm, sub);
+
+  const tail = document.createElement("div");
+  tail.className = "item-tail";
+  const chip = document.createElement("span");
+  chip.className = "chip";
+  tail.appendChild(chip);
+
+  li.append(cb, icon, main, tail);
+  M.rows.set(e.path, li);
+  patchCreditRow(e.path);
+  return li;
+}
+
+// creditReasonText puts a skipped row's reason into the page's language. The
+// processor's reasons are short constants; one this page has not been taught is
+// shown as it arrived, which is still better than nothing.
+function creditReasonText(job) {
+  switch (job.reason) {
+    case "already tagged": return t("credit.stateSkipped");
+    case "nothing to write for this file": return t("credit.nothingToWrite");
+    default: return job.reason || t("credit.stateSkipped");
+  }
+}
+// patchCreditRow repaints one row from the scan entry and the batch's event, so
+// a running batch never rebuilds the list.
+function patchCreditRow(path) {
+  const li = M.rows.get(path);
+  if (!li) return;
+  const e = M.byPath.get(path) || { path: path, name: path.split(/[\\/]/).pop() };
+  const job = M.jobs.get(path);
+  const missing = creditMissing(e);
+
+  const tags = li.querySelector(".item-sub .item-state");
+  const parts = [];
+  if (e.musicId) parts.push("ID " + e.musicId);
+  if ((e.artists || []).length) parts.push(e.artists.join(" / "));
+  if (e.album) parts.push(e.album);
+  if (missing.length) parts.push(t("credit.missing") + missing.map(creditFieldLabel).join(t("credit.sep")));
+  else parts.push(t("credit.complete"));
+  tags.textContent = (e.size ? fmtBytes(e.size) + " · " : "") + parts.join(" · ");
+
+  const cb = li.querySelector(".item-check");
+  cb.disabled = M.running || !e.writable;
+
+  const chip = li.querySelector(".item-tail .chip");
+  if (job) {
+    chip.hidden = false;
+    if (job.state === "running") { chip.className = "chip chip-run"; chip.textContent = t("credit.stateRunning"); }
+    else if (job.state === "done") { chip.className = "chip chip-ok"; chip.textContent = t("credit.stateDone"); }
+    else if (job.state === "skipped") { chip.className = "chip"; chip.textContent = creditReasonText(job); }
+    else if (job.state === "failed") { chip.className = "chip chip-err"; chip.textContent = job.error || t("state.failed"); }
+    else { chip.className = "chip"; chip.textContent = t("state.pending"); }
+  } else if (!missing.length) {
+    chip.hidden = false;
+    chip.className = "chip chip-ok";
+    chip.textContent = t("credit.complete");
+  } else {
+    chip.hidden = true;
+  }
+}
+
+function updateCreditSummary() {
+  const need = M.items.filter((e) => creditMissing(e).length).length;
+  $("creditSummary").textContent = t("credit.summary", {
+    n: M.items.length,
+    need: need,
+    sel: M.selected.size,
+  });
+}
+
+function updateCreditBar() {
+  const sel = M.selected.size;
+  $("creditStart").disabled = M.running || sel === 0;
+  $("creditStart").hidden = M.running;
+  $("creditStop").hidden = !M.running;
+  $("creditScanBtn").disabled = M.running;
+  $("creditSelAll").disabled = M.running;
+  $("creditSelNone").disabled = M.running;
+  $("creditSelMissing").disabled = M.running;
+  if (M.running) {
+    const total = M.batch.total || sel;
+    $("creditCount").textContent = M.batch.done + " / " + total;
+    $("creditStage").textContent = t("credit.stage");
+    $("creditBar").hidden = false;
+    $("creditFill").style.width = total ? Math.round((M.batch.done / total) * 100) + "%" : "0";
+  } else {
+    $("creditCount").textContent = sel + " / " + M.items.length;
+    $("creditStage").textContent = "";
+    $("creditBar").hidden = true;
+  }
+}
+
+async function startCredit() {
+  const paths = Array.from(M.selected);
+  if (!paths.length) { toast(t("run.nothingSelected"), "err"); return; }
+  const fields = creditWantedFields();
+  if (fields === null) { toast(t("credit.noField"), "err"); return; }
+  $("creditStart").disabled = true;
+  try {
+    const r = await post("/api/credit/start", { paths: paths, fields: fields });
+    toast(t("credit.started", { n: r.queued }));
+  } catch (err) {
+    toast(t("run.startFailed", { msg: err.message }), "err");
+    $("creditStart").disabled = false;
+  }
+}
+
+async function stopCredit() {
+  $("creditStop").disabled = true;
+  try {
+    await post("/api/credit/cancel", {});
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    $("creditStop").disabled = false;
+  }
+}
+
+// finishCredit says what the batch did. A batch that changed nothing looks
+// exactly like a button that did nothing, so the numbers are the report.
+function finishCredit() {
+  let done = 0, skipped = 0, failed = 0;
+  M.jobs.forEach((j) => {
+    if (j.state === "failed") failed++;
+    else if (j.state === "skipped") skipped++;
+    else if (j.state === "done") done++;
+  });
+  if (done || skipped || failed) {
+    toast(t("credit.finished", { done: done, skipped: skipped, failed: failed }), failed ? "err" : "ok");
+  }
+  // The tags changed under the list, and the chips say what is still missing:
+  // reading them back is a scan of the folder, not a rewrite of every file.
+  scanCredit(true);
+}
+
+function handleCreditEvent(evt) {
+  if (evt.kind === "item" && evt.item) {
+    M.jobs.set(evt.item.path, evt.item);
+    patchCreditRow(evt.item.path);
+    return;
+  }
+  if (evt.kind === "batch") {
+    if (evt.total) M.batch.total = evt.total;
+    if (typeof evt.done === "number") M.batch.done = evt.done;
+    const was = M.running;
+    M.running = !!evt.run;
+    if (M.running && !was) M.runPicked = new Set(M.selected);
+    if (!M.running) {
+      M.runPicked = new Set();
+      M.rows.forEach((li, p) => patchCreditRow(p));
+      if (was) finishCredit();
+    }
+    updateCreditBar();
+  }
+}
+
+async function loadCreditState() {
+  try {
+    const st = await api("/api/credit/state");
+    (st.items || []).forEach((it) => M.jobs.set(it.path, it));
+    M.running = !!st.running;
+    M.batch.total = (st.items || []).length;
+    M.batch.done = (st.items || []).filter((it) => it.state !== "pending" && it.state !== "running").length;
+  } catch (_) {}
+}
+
+$("creditScanBtn").addEventListener("click", () => scanCredit(false));
+$("creditDir").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); scanCredit(false); }
+});
+$("creditDir").addEventListener("change", () => saveConfig({ audioDir: $("creditDir").value.trim() }));
+$("creditBrowse").addEventListener("click", async () => {
+  const p = await chooseDir($("creditDir").value.trim() || audioRoot());
+  if (!p) return;
+  rememberDir(p);
+  $("creditDir").value = p;
+  saveConfig({ audioDir: p });
+  renderDirCards();
+  scanCredit(false);
+});
+$("creditRecursive").addEventListener("change", () => saveUI({ creditRecursive: $("creditRecursive").checked }));
+$("creditAll").addEventListener("change", creditSyncAllBox);
+CREDIT_FIELDS.forEach((f) => creditFieldBox(f).addEventListener("change", () => updateCreditBar()));
+$("creditSelAll").addEventListener("click", () => {
+  M.items.forEach((e) => { if (e.writable) M.selected.add(e.path); });
+  renderCredit();
+  updateCreditBar();
+});
+$("creditSelNone").addEventListener("click", () => {
+  M.selected.clear();
+  renderCredit();
+  updateCreditBar();
+});
+$("creditSelMissing").addEventListener("click", () => {
+  M.selected.clear();
+  M.items.forEach((e) => { if (e.writable && creditMissing(e).length) M.selected.add(e.path); });
+  renderCredit();
+  updateCreditBar();
+});
+$("creditStart").addEventListener("click", startCredit);
+$("creditStop").addEventListener("click", stopCredit);
 
 /* ── .lrc page ──────────────────────────────────────────────────────────── */
 // The .lrc page never fetches anything: it moves lyrics between a file's tags
@@ -7060,6 +7496,7 @@ function connect() {
       case "lyrics": handleLyricsEvent(evt); break;
       case "lrc": handleLRCEvent(evt); break;
       case "ai": handleAIEvent(evt); break;
+      case "credit": handleCreditEvent(evt); break;
       default: handleJobEvent(evt);
     }
   });

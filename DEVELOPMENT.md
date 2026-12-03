@@ -94,6 +94,14 @@ node tools/check-static.cjs
   `refreshStates` 重扫时保留「文件还在列表里」的全部勾选，包括刚跑完的行。以前这两处会在一批
   结束时把勾选悄悄清掉，用户看到的是"任务还在跑，勾选没了"。界面想收窄选择就只走明确动作
   （「僅選未完成」）。
+- **「补信息」页是独立的池和处理器模式，不是补歌词的开关。** `backfill.Options.CreditOnly`
+  让现有处理器在匹配完就停：不取歌词、不写 `.lrc`。每项要写哪几项由 `job.Item.Fields`
+  （`id`/`title`/`artist`/`album`，空 = 全部）决定，`creditFields` 负责裁剪，`creditWantedMissing`
+  先判断文件是否真缺被勾的那几项、`writeCreditFields` 只填空字段。页面走 `/api/credit/state`、
+  `/api/credit/start`、`/api/credit/cancel`，事件在 `/api/stream` 上的 `m:"credit"`。
+- **界面端口在不带 `-port` 时从 8000–9000 随机选**（`pickRandomListener`），只有显式传了
+  `-port` 才走 `pickListener` 的「按指定端口、被占用就顺延」逻辑。判断"显式传了"用
+  `flagPassed("port")`——默认值 8080 不能当成用户的选择。
 - **伴奏不是一律拒绝。** `lyric.sameInstrumental` 只在「目录返回的那条自己也是伴奏、版本后缀
   相同、去掉版本名之后的歌名相同」时放行（网易云把伴奏作为独立条目收录，ID 和专辑都是它的）；
   目录只给原唱、或给的是另一个版本的伴奏时仍然拒绝，走人工确认。这条判断在 `lyric.Decide`

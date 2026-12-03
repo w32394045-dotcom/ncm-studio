@@ -39,6 +39,7 @@ type Server struct {
 	lyrics  *job.Pool
 	lrc     *job.Pool
 	ai      *job.Pool
+	credit  *job.Pool
 	version string
 
 	// searcher is the candidate pools the lyrics batch resolved. The manual
@@ -78,6 +79,9 @@ type Pools struct {
 	LRC *job.Pool
 	// AI translates a file's lyrics with a language model.
 	AI *job.Pool
+	// Credit fills in the identity tags a file is missing — id, title, artists,
+	// album — without fetching lyrics.
+	Credit *job.Pool
 }
 
 // New builds a server around an existing store and its pools. The version is
@@ -89,6 +93,7 @@ func New(st *store.Store, pools Pools, searcher *backfill.Searcher, clients back
 		lyrics:   pools.Lyrics,
 		lrc:      pools.LRC,
 		ai:       pools.AI,
+		credit:   pools.Credit,
 		searcher: searcher,
 		clients:  clients,
 		version:  version,
@@ -176,6 +181,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/ai/key", s.handleAIKey)
 	mux.HandleFunc("POST /api/ai/models", s.handleAIModels)
 	mux.HandleFunc("POST /api/ai/preview", s.handleAIPreview)
+
+	// The "fill in the tags" page: the identity a file is missing, written
+	// without fetching any lyrics.
+	mux.HandleFunc("GET /api/credit/state", s.handleCreditState)
+	mux.HandleFunc("GET /api/credit/events", s.handleCreditEvents)
+	mux.HandleFunc("POST /api/credit/start", s.handleCreditStart)
+	mux.HandleFunc("POST /api/credit/cancel", s.handleCreditCancel)
 
 	mux.HandleFunc("GET /api/browse", s.handleBrowse)
 	mux.HandleFunc("POST /api/mkdir", s.handleMkdir)
@@ -846,6 +858,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		{"lyrics", s.lyrics},
 		{"lrc", s.lrc},
 		{"ai", s.ai},
+		{"credit", s.credit},
 	} {
 		if m.pool == nil {
 			continue

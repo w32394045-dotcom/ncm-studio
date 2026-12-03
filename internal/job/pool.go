@@ -74,6 +74,12 @@ type Item struct {
 	// the mode whose number happens to be the default. See store.ExistingMode.
 	ExistingMode *int `json:"existingMode,omitempty"`
 
+	// Fields limits what a credit-only batch may write: "id", "title", "artist"
+	// and "album", the parts of a track's identity the page offers separately.
+	// Empty means all of them. It is what the "fill in the missing tags" page
+	// sends when the user ticked one box instead of all four.
+	Fields []string `json:"fields,omitempty"`
+
 	State  State  `json:"state"`
 	Stage  string `json:"stage,omitempty"`
 	Done   int64  `json:"done"`

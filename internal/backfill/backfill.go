@@ -42,6 +42,11 @@ type Options struct {
 	// Log receives problems worth recording but not worth failing a file over.
 	// A nil Log discards them.
 	Log func(format string, args ...any)
+	// CreditOnly makes the processor stop at the identity: it matches a file to
+	// a catalogue track and writes the parts of that identity the file is
+	// missing, and never fetches lyrics. It is the "fill in the tags" page,
+	// which exists for a library whose ids and albums are what is missing.
+	CreditOnly bool
 }
 
 // Processor returns the job processor for a lyrics backfill batch.
@@ -65,7 +70,7 @@ func Processor(opts Options) job.Processor {
 				mode = m
 			}
 		}
-		if !pipeline.LyricsMode(mode).WantsLyrics() {
+		if !opts.CreditOnly && !pipeline.LyricsMode(mode).WantsLyrics() {
 			return job.Result{State: job.Skipped, Reason: "lyrics are off for this file"}, nil
 		}
 
@@ -85,14 +90,17 @@ func Processor(opts Options) job.Processor {
 
 		// A file that already names its track is taken at its word: the id is
 		// only ever written after a match has been confirmed, so searching
-		// again could only replace a known answer with a guess.
+		// again could only replace a known answer with a guess. A credit batch
+		// is the exception in one respect: it may already have the id and still
+		// be missing the album, and the id is the cheapest way to ask for it.
 		musicID := info.MusicID
 		credit := tag.Credit{MusicID: musicID}
 		var ranked []job.Match
 		// tie records that the match was settled by the catalogue's ordering
 		// rather than by a unique result; see lyric.Decide.
 		tie := false
-		if musicID > 0 && !named(info) {
+		needNames := !named(info) || (opts.CreditOnly && strings.TrimSpace(info.Album) == "")
+		if musicID > 0 && needNames {
 			// The id says which track this is, but the file does not carry the
 			// name itself — and a player that cannot name a track will not show
 			// its lyrics. One search turns the id into the catalogue's own
@@ -149,6 +157,14 @@ func Processor(opts Options) job.Processor {
 				Artists: d.Best.Artists,
 				Album:   d.Best.Album,
 			}
+		}
+
+		if opts.CreditOnly {
+			// A credit batch stops here. The identity is what it came for, and
+			// fetching lyrics would only rewrite the file a second time — and
+			// would leave files whose track has no lyrics waiting on a request
+			// that had nothing to add.
+			return writeCreditFields(info, credit, it.Fields)
 		}
 
 		report("lyrics", 0, 0)
@@ -263,10 +279,92 @@ func writeCredit(info *tag.AudioInfo, credit tag.Credit, mode store.LyricsMode, 
 	return out, nil
 }
 
-// ApplyTimelines writes timelines that did not come from the catalogue — a
-// translation a model produced, or a timeline imported from a .lrc — through
-// the same rules as a fetched one.
+// writeCreditFields writes the identity of a matched track, limited to the parts
+// the batch was asked for.
 //
+// It is writeCredit with two differences that only make sense for a batch that
+// exists for this alone: it never fetches lyrics, and it can write one part of
+// the identity without the others (a file that only lacks its album must not
+// have its id rewritten to say so). A field the file already carries is never
+// touched — the same rule every other write here follows.
+func writeCreditFields(info *tag.AudioInfo, credit tag.Credit, fields []string) (job.Result, error) {
+	if !creditWantedMissing(info, fields) {
+		return job.Result{State: job.Skipped, Reason: "already tagged"}, nil
+	}
+	want := creditFields(credit, fields)
+	if want.MusicID <= 0 && !creditHasName(want) {
+		return job.Result{State: job.Skipped, Reason: "nothing to write for this file"}, nil
+	}
+	if !want.Fills(info) && !(want.MusicID > 0 && info.MusicID == 0) {
+		return job.Result{State: job.Skipped, Reason: "already tagged"}, nil
+	}
+	if err := tag.SetCredit(info.Path, want, nil); err != nil {
+		return job.Result{}, fmt.Errorf("write tags: %w", err)
+	}
+	return job.Result{
+		State:   job.Done,
+		MusicID: want.MusicID,
+		Tags:    true,
+		Lyrics:  "none",
+		Reason:  "wrote the missing tags",
+	}, nil
+}
+
+// creditWantedMissing reports whether the file is missing any of the fields the
+// batch was allowed to write. A batch asked for the album on a file that has one
+// is done before it starts, and saying "already tagged" is a better answer than
+// searching the catalogue for something the file does not need.
+func creditWantedMissing(info *tag.AudioInfo, fields []string) bool {
+	want := func(name string) bool {
+		if len(fields) == 0 {
+			return true
+		}
+		for _, f := range fields {
+			if strings.EqualFold(strings.TrimSpace(f), name) {
+				return true
+			}
+		}
+		return false
+	}
+	return (want("id") && info.MusicID == 0) ||
+		(want("title") && strings.TrimSpace(info.Title) == "") ||
+		(want("artist") && len(info.Artists) == 0) ||
+		(want("album") && strings.TrimSpace(info.Album) == "")
+}
+
+// creditHasName reports whether a credit carries anything to name a track by.
+// tag.Credit's own version is unexported, and this package needs the same
+// answer for the one check below.
+func creditHasName(c tag.Credit) bool {
+	return c.Title != "" || len(c.Artists) > 0 || c.Album != ""
+}
+
+// creditFields keeps the parts of a credit the batch was asked to write, named
+// the way the page names them: "id", "title", "artist", "album". An empty list
+// means all of them.
+func creditFields(c tag.Credit, fields []string) tag.Credit {
+	if len(fields) == 0 {
+		return c
+	}
+	keep := make(map[string]bool, len(fields))
+	for _, f := range fields {
+		keep[strings.ToLower(strings.TrimSpace(f))] = true
+	}
+	if !keep["id"] && !keep["musicid"] {
+		c.MusicID = 0
+	}
+	if !keep["title"] && !keep["name"] {
+		c.Title = ""
+	}
+	if !keep["artist"] && !keep["artists"] {
+		c.Artists = nil
+	}
+	if !keep["album"] {
+		c.Album = ""
+	}
+	return c
+}
+
 // The reasons a caller wants its own timelines are all the same shape: the
 // words are already in hand, and what matters is that they land in the file the
 // way every other write does, with the same skip-a-file-that-already-says-this

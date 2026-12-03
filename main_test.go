@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"ncm-studio/internal/store"
@@ -126,5 +127,45 @@ func TestOpenStoreFallsBackWhenTheRequestedDirectoryIsUnusable(t *testing.T) {
 	}
 	if err := writableDir(dir); err != nil {
 		t.Fatalf("fell back to %s, which is not writable: %v", dir, err)
+	}
+}
+
+// TestPickRandomListenerUsesTheRange covers the no -port case: the UI lands
+// inside the documented range, on a listener a browser can reach.
+func TestPickRandomListenerUsesTheRange(t *testing.T) {
+	ln, port, err := pickRandomListener("127.0.0.1", portRangeLo, portRangeHi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if port < portRangeLo || port > portRangeHi {
+		t.Fatalf("port = %d, want %d..%d", port, portRangeLo, portRangeHi)
+	}
+}
+
+// TestPickRandomListenerFallsBackWhenTheRangeIsFull proves the last resort: a
+// range with nothing free must still start, on whatever the OS assigns.
+func TestPickRandomListenerFallsBackWhenTheRangeIsFull(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	_, portStr, err := net.SplitHostPort(busy.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ln, got, err := pickRandomListener("127.0.0.1", port, port)
+	if err != nil {
+		t.Fatalf("a full range failed to start: %v", err)
+	}
+	defer ln.Close()
+	if got == port {
+		t.Fatalf("bound the busy port %d", port)
 	}
 }
