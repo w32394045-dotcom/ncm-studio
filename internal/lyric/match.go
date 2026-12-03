@@ -391,7 +391,7 @@ func Decide(q Query, cands []Candidate, fileDuration time.Duration, instrumental
 	}
 
 	switch {
-	case instrumental:
+	case instrumental && !sameInstrumental(q, d.Best.Candidate):
 		d.Reason = "looks like a backing track"
 	case d.Best.SuffixScore < 0:
 		d.Reason = "version suffix does not match"
@@ -421,6 +421,33 @@ func Decide(q Query, cands []Candidate, fileDuration time.Duration, instrumental
 		d.Auto = true
 	}
 	return d
+}
+
+// sameInstrumental reports whether the catalogue track is this very backing
+// track: the file names a version and the candidate names the same one.
+//
+// A backing track used to be refused outright, because the lyrics of the vocal
+// version would be wrong for it. That is right when the catalogue answers with
+// the vocal track — but it usually answers with the instrumental itself, as the
+// first result, because the catalogue keeps the backing track as its own entry
+// (its own song id, its own album). Refusing there is what left those files
+// without a song id or an album: the row said the lyrics lookup failed, the file
+// stayed untagged, and every re-run failed the same way.
+func sameInstrumental(q Query, c Candidate) bool {
+	// The catalogue entry has to be a backing track too. A file that looks
+	// instrumental matching an ordinary track means the names disagree about
+	// what recording this is, and that is the case the refusal is for.
+	if !LooksInstrumental(c.Name) {
+		return false
+	}
+	file := versionSuffix(q.Title)
+	if file == "" || file != versionSuffix(c.Name) {
+		return false
+	}
+	// The marker has to be the only difference. A backing track of a different
+	// version — "(まひろver.)(Instrumental)" — is a different recording, and its
+	// id and album are not this file's either.
+	return normalize(q.Stem().Title) == normalize(Query{Title: c.Name}.Stem().Title)
 }
 
 // instrumentalMarkers are the strings that name a backing track.

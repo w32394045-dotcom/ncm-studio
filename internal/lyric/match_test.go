@@ -382,3 +382,63 @@ func TestGroupQueriesAskForTheSongNotTheRecording(t *testing.T) {
 		t.Errorf("GroupQueries() with no title = %q", got)
 	}
 }
+
+// TestDecideAcceptsTheBackingTrackItself covers the parenthesised backing
+// tracks in the real library: the catalogue keeps the instrumental as its own
+// entry and the search returns it first, so refusing every file that looks like
+// a backing track left those files with no song id and no album — the row said
+// the lyrics lookup had failed, and every re-run failed the same way.
+func TestDecideAcceptsTheBackingTrackItself(t *testing.T) {
+	artists := []string{"えなこ"}
+	q := ParseName("えなこ - アイデン貞貞メルトダウン(Instrumental).flac")
+	cands := []Candidate{
+		{
+			MusicID:    2008994715,
+			Name:       "アイデン貞貞メルトダウン(Instrumental)",
+			Artists:    artists,
+			Album:      "アイデン貞貞メルトダウン",
+			DurationMS: 243226,
+		},
+		{
+			MusicID:    2008994713,
+			Name:       "アイデン貞貞メルトダウン",
+			Artists:    artists,
+			Album:      "アイデン貞貞メルトダウン",
+			DurationMS: 243880,
+		},
+	}
+
+	d := Decide(q, cands, 243226*time.Millisecond, true)
+	if !d.Found || !d.Auto {
+		t.Fatalf("the catalogue's own instrumental was refused: found=%v reason=%q", d.Found, d.Reason)
+	}
+	if d.Best.MusicID != 2008994715 {
+		t.Errorf("picked %d (%q), want 2008994715 (the instrumental entry)",
+			d.Best.MusicID, d.Best.Name)
+	}
+	if !d.Instrumental {
+		t.Error("Instrumental = false, so the caller would expect lyrics for a backing track")
+	}
+
+	// The vocal track alone is still refused: its lyrics are not this file's.
+	vocal := Decide(q, cands[1:], 243880*time.Millisecond, true)
+	if vocal.Auto {
+		t.Error("the vocal track was applied to a backing track")
+	}
+	if vocal.Reason == "" {
+		t.Error("a refusal came with no reason to show the user")
+	}
+
+	// A different version's backing track is a different recording, and its id
+	// and album are not this file's either.
+	other := Decide(q, []Candidate{{
+		MusicID:    9,
+		Name:       "アイデン貞貞メルトダウン(まひろver.)(Instrumental)",
+		Artists:    artists,
+		Album:      "アイデン貞貞メルトダウン",
+		DurationMS: 243226,
+	}}, 243226*time.Millisecond, true)
+	if other.Auto {
+		t.Error("a different version's backing track was applied")
+	}
+}
