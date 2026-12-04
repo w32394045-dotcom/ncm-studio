@@ -2666,7 +2666,11 @@ function showTab(name, opts) {
   }
   if (name === "credit") {
     syncDirField("creditDir", "creditRecursive");
+    // Rescans every time the tab opens: the identity of a file can be written
+    // from the lyrics page, and coming back here to a list that still says
+    // "待确认" is exactly the confusion this page should not create.
     if (!M.loaded || (opts && opts.reload)) scanCredit(false);
+    else if (!M.running) scanCredit(true);
     loadCreditState();
   }
   if (name === "settings") loadLoginState();
@@ -4968,10 +4972,19 @@ async function scanCredit(keepSelection) {
     // it is left for the user to tick by hand.
     if (keepSelection) {
       const listed = new Set(items.map((e) => e.path));
-      M.selected = new Set([...prevSel].filter((p) => listed.has(p)));
+      // A row that no longer lacks anything keeps no tick: the batch it was
+      // ticked for has nothing left to write, and a tick left behind after the
+      // work is done is how a finished run still looked queued.
+      M.selected = new Set([...prevSel].filter((p) => {
+        const e = M.byPath.get(p);
+        return listed.has(p) && !!e && creditMissing(e).length > 0;
+      }));
     } else {
       M.selected = new Set(items.filter((e) => e.writable && creditMissing(e).length).map((e) => e.path));
     }
+    // The batch that wrote these rows is over: what the file carries now is the
+    // truth, and the old per-item verdict is not. See loadCreditState.
+    if (!M.running) M.jobs.clear();
     renderCredit();
     updateCreditBar();
     if (!items.length) toast(t("credit.empty"));
@@ -5090,7 +5103,12 @@ function patchCreditRow(path) {
   cb.disabled = M.running || !e.writable;
 
   const chip = li.querySelector(".item-tail .chip");
-  if (job) {
+  if (job && !missing.length) {
+    // Nothing is missing any more, so whatever the batch concluded is history.
+    chip.hidden = false;
+    chip.className = "chip chip-ok";
+    chip.textContent = t("credit.complete");
+  } else if (job) {
     chip.hidden = false;
     if (job.state === "running") { chip.className = "chip chip-run"; chip.textContent = t("credit.stateRunning"); }
     else if (job.state === "done") { chip.className = "chip chip-ok"; chip.textContent = t("credit.stateDone"); }
@@ -5283,7 +5301,14 @@ function handleCreditEvent(evt) {
 async function loadCreditState() {
   try {
     const st = await api("/api/credit/state");
-    (st.items || []).forEach((it) => M.jobs.set(it.path, it));
+    // Only a batch that is still running describes the files *now*. The pool
+    // keeps the last batch for ever, and a row it settled days ago — a review
+    // the user resolved on the lyrics page, say — would otherwise come back
+    // stamped with that old verdict on every reload. Outside a run the row is
+    // drawn from the file, which is the only thing that knows what changed.
+    if (st.running) {
+      (st.items || []).forEach((it) => M.jobs.set(it.path, it));
+    }
     M.running = !!st.running;
     M.batch.total = (st.items || []).length;
     M.batch.done = (st.items || []).filter((it) => it.state !== "pending" && it.state !== "running").length;
