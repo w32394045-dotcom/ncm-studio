@@ -164,6 +164,66 @@ func TestSubscribersReceiveItemUpdates(t *testing.T) {
 	}
 }
 
+// TestCreditValuesReachTheEvent is the wire contract the fill-in-the-tags page
+// reads: the release's own values a batch wrote travel beside the name on the
+// same item event, so the row can stop saying the file is missing them.
+func TestCreditValuesReachTheEvent(t *testing.T) {
+	pool := New(1, func(ctx context.Context, it *Item, report Reporter) (Result, error) {
+		return Result{
+			CreditTitle:   "Song",
+			CreditYear:    2003,
+			CreditTrack:   3,
+			CreditDisc:    1,
+			CreditLabel:   "Lantis",
+			SearchLimited: true,
+		}, nil
+	})
+
+	events, unsubscribe := pool.Subscribe()
+	defer unsubscribe()
+
+	pool.Start([]*Item{{ID: "a", Path: "/a.flac", Name: "a.flac"}})
+
+	var done *Item
+	for done == nil {
+		select {
+		case evt := <-events:
+			if evt.Kind == "item" && evt.Item != nil && evt.Item.State == Done {
+				done = evt.Item
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the finished item was never broadcast")
+		}
+	}
+	if done.CreditYear != 2003 || done.CreditTrack != 3 || done.CreditDisc != 1 || done.CreditLabel != "Lantis" {
+		t.Errorf("event credit = %d/%d/%d/%q, want the values the batch wrote",
+			done.CreditYear, done.CreditTrack, done.CreditDisc, done.CreditLabel)
+	}
+	if !done.SearchLimited {
+		t.Error("the event dropped the rate-limit flag the pages retry on")
+	}
+}
+
+// TestStartClearsTheLastRunsCreditValues: the row describes one run. A second
+// batch that has not reached the file yet must not show the values the first one
+// wrote there.
+func TestStartClearsTheLastRunsCreditValues(t *testing.T) {
+	pool := New(1, func(ctx context.Context, it *Item, report Reporter) (Result, error) {
+		return Result{State: Review, Reason: "waiting on a person"}, nil
+	})
+
+	it := &Item{ID: "a", Path: "/a.flac", Name: "a.flac",
+		CreditYear: 2003, CreditTrack: 3, CreditDisc: 1, CreditLabel: "Lantis"}
+	pool.Start([]*Item{it})
+	waitFor(t, pool, func(p *Pool) bool { return !p.Running() })
+
+	got := pool.Snapshot()[0]
+	if got.CreditYear != 0 || got.CreditTrack != 0 || got.CreditDisc != 0 || got.CreditLabel != "" {
+		t.Errorf("a re-run kept the last run's credit: %d/%d/%d/%q",
+			got.CreditYear, got.CreditTrack, got.CreditDisc, got.CreditLabel)
+	}
+}
+
 func waitFor(t *testing.T, pool *Pool, cond func(*Pool) bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

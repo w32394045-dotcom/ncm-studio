@@ -152,6 +152,20 @@ func buildVorbisComment(t *Tags) []byte {
 		add("ALBUMARTIST", t.Artists[0])
 	}
 
+	// DATE rather than YEAR: the first is the key the specification defines
+	// and what players read, and the second only survives in the reader for
+	// files other taggers wrote.
+	if y := saneYear(t.Year); y != 0 {
+		add("DATE", strconv.Itoa(y))
+	}
+	if n := saneNumber(t.Track); n != 0 {
+		add("TRACKNUMBER", strconv.Itoa(n))
+	}
+	if n := saneNumber(t.Disc); n != 0 {
+		add("DISCNUMBER", strconv.Itoa(n))
+	}
+	add("LABEL", t.Label)
+
 	// Both spellings are written because players disagree about which to
 	// read, and the duplicated few kilobytes are irrelevant next to the audio.
 	add("LYRICS", t.Lyrics)

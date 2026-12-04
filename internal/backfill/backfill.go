@@ -146,6 +146,12 @@ func Processor(opts Options) job.Processor {
 					for _, c := range cands {
 						if c.MusicID == musicID {
 							credit.Title, credit.Artists, credit.Album = c.Name, c.Artists, c.Album
+							// The match names the release too, and both values
+							// are free: the search answer already carried them.
+							// The album id is what the album lookup below asks
+							// about, and the year is what a failed request for
+							// it can still leave the file with.
+							credit.AlbumID, credit.Year = c.AlbumID, c.Year
 							break
 						}
 					}
@@ -168,9 +174,11 @@ func Processor(opts Options) job.Processor {
 						ranked = rank(q, pool, info.Duration)
 						credit = tag.Credit{
 							MusicID: musicID,
+							AlbumID: d.Best.AlbumID,
 							Title:   d.Best.Name,
 							Artists: d.Best.Artists,
 							Album:   d.Best.Album,
+							Year:    d.Best.Year,
 						}
 					}
 				}
@@ -186,7 +194,10 @@ func Processor(opts Options) job.Processor {
 					// next run — which is how a big folder gets through in several
 					// goes instead of failing all at once.
 					if errors.Is(err, lyric.ErrSearchRateLimited) {
-						return job.Result{State: job.Skipped, Reason: rateLimitedReason}, nil
+						// SearchLimited is the flag both pages retry on. A
+						// refused row is not a broken one: the cooldown passes
+						// and the same batch picks it up again.
+						return job.Result{State: job.Skipped, Reason: rateLimitedReason, SearchLimited: true}, nil
 					}
 					return job.Result{}, err
 				}
@@ -213,9 +224,11 @@ func Processor(opts Options) job.Processor {
 				tie = d.Tie
 				credit = tag.Credit{
 					MusicID: musicID,
+					AlbumID: d.Best.AlbumID,
 					Title:   d.Best.Name,
 					Artists: d.Best.Artists,
 					Album:   d.Best.Album,
+					Year:    d.Best.Year,
 				}
 			}
 		}
@@ -225,6 +238,22 @@ func Processor(opts Options) job.Processor {
 			// fetching lyrics would only rewrite the file a second time — and
 			// would leave files whose track has no lyrics waiting on a request
 			// that had nothing to add.
+			//
+			// Nothing missing among the fields the batch may write means there
+			// is nothing to do, and no album request is worth spending on it.
+			// That is what keeps a second pass over a finished folder free.
+			if !creditWantedMissing(info, it.Fields) {
+				return job.Result{State: job.Skipped, Reason: "already tagged"}, nil
+			}
+			// The release's own description — the year, the label and this
+			// track's position — is one request away: the album call when an
+			// album id is known (from the file or from the match), else the
+			// per-song call, which turns the id the file does have into the
+			// release and its date. A batch that asked for none of those
+			// fields spends no request on them.
+			if wantsCatalogue(it.Fields) {
+				credit = creditFromAlbum(ctx, client, info, credit)
+			}
 			return writeCreditFields(info, credit, it.Fields)
 		}
 
@@ -367,7 +396,13 @@ func writeCreditFields(info *tag.AudioInfo, credit tag.Credit, fields []string) 
 		return job.Result{State: job.Skipped, Reason: "already tagged"}, nil
 	}
 	want := creditFields(credit, fields)
-	if want.MusicID <= 0 && !creditHasName(want) {
+	// A credit that carries nothing the writers would accept is not worth the
+	// rewrite. Asking Fills about an empty file is the tag package's own answer
+	// to "would this write anything?": it applies the same range and emptiness
+	// rules the writers do, so a nonsense year counts as nothing here too. The
+	// song id is checked separately because Fills deliberately ignores it —
+	// the id alone is a legitimate write.
+	if want.MusicID <= 0 && !want.Fills(&tag.AudioInfo{}) {
 		return job.Result{State: job.Skipped, Reason: "nothing to write for this file"}, nil
 	}
 	if !want.Fills(info) && !(want.MusicID > 0 && info.MusicID == 0) {
@@ -385,7 +420,124 @@ func writeCreditFields(info *tag.AudioInfo, credit tag.Credit, fields []string) 
 		CreditTitle:   want.Title,
 		CreditArtists: want.Artists,
 		CreditAlbum:   want.Album,
+		CreditYear:    want.Year,
+		CreditTrack:   want.Track,
+		CreditDisc:    want.Disc,
+		CreditLabel:   want.Label,
 	}, nil
+}
+
+// creditFromAlbum fills in the release's own description from the album the
+// matched track sits on: the year, the label, and this track's position and
+// disc.
+//
+// The album id comes from the file first. A file that carries one was tagged by
+// this program's own confirmed match, so asking the catalogue about that release
+// is one request and no search; only when the file has none does the id come
+// from the match that was just settled.
+//
+// A file with neither — the shape every file in the library this was built for
+// has, because the album id was never written before this version — is answered
+// by the per-song call instead: one request turns the song id the file does have
+// into the release id, and that id is then written, so the next pass gets the
+// whole album with one request. The song call also reports the date, the label
+// and this track's position, so it fills what it can on its own.
+//
+// Nothing here can fail a file. The four fields are optional, a catalogue that
+// will not answer leaves them as the match left them, and a nil album — an id
+// the catalogue has no entry for — is the same outcome. Neither call retries:
+// the next run, with the answer still uncached, is the retry.
+func creditFromAlbum(ctx context.Context, client *lyric.Client, info *tag.AudioInfo, credit tag.Credit) tag.Credit {
+	albumID := info.AlbumID
+	if albumID == 0 {
+		albumID = credit.AlbumID
+	}
+	if albumID == 0 && credit.MusicID > 0 {
+		if s, err := client.Song(ctx, credit.MusicID); err == nil && s != nil {
+			credit = fillFromSong(credit, *s)
+			albumID = s.AlbumID
+		}
+	}
+	if albumID == 0 {
+		return credit
+	}
+	album, err := client.Album(ctx, albumID)
+	if err != nil || album == nil {
+		return credit
+	}
+	// The album is authoritative for all four: it describes the release this
+	// track was taken from, while a year the search reported only described the
+	// release its result named.
+	if album.Year != 0 {
+		credit.Year = album.Year
+	}
+	if album.Label != "" {
+		credit.Label = album.Label
+	}
+	credit.AlbumID = album.ID
+	if t, ok := album.Tracks[credit.MusicID]; ok {
+		credit.Track, credit.Disc = t.No, t.Disc
+	}
+	return credit
+}
+
+// fillFromSong fills the release fields a per-song answer carries, each only
+// where the credit does not already have one. It is the fallback for a file
+// whose tags name no album: the answer describes that one track, so its
+// position is the file's own, and the album id it reports is stored so the
+// album call can cover the rest of the folder next time.
+func fillFromSong(credit tag.Credit, s lyric.Song) tag.Credit {
+	if credit.AlbumID == 0 {
+		credit.AlbumID = s.AlbumID
+	}
+	if credit.Year == 0 {
+		credit.Year = s.Year
+	}
+	if credit.Track == 0 {
+		credit.Track = s.Track
+	}
+	if credit.Disc == 0 {
+		credit.Disc = s.Disc
+	}
+	if strings.TrimSpace(credit.Label) == "" {
+		credit.Label = s.Label
+	}
+	return credit
+}
+
+// wantsCatalogue reports whether the batch was asked for any of the release's
+// own fields: the year, the track or disc number, or the label. An empty list
+// means every field, which includes those four.
+//
+// It is what decides whether the album lookup is worth making at all: the rest
+// of the credit comes from the match, and a request spent on a batch that asked
+// for none of the four is a request the search endpoint charges for later.
+func wantsCatalogue(fields []string) bool {
+	if len(fields) == 0 {
+		return true
+	}
+	for _, f := range fields {
+		switch strings.ToLower(strings.TrimSpace(f)) {
+		case "year", "track", "disc", "label":
+			return true
+		}
+	}
+	return false
+}
+
+// fieldWanted reports whether a batch asked for one of the page's field names.
+// An empty list is "all of them", which is what the page sends when every box is
+// ticked.
+func fieldWanted(fields []string, name string) bool {
+	if len(fields) == 0 {
+		return true
+	}
+	for _, f := range fields {
+		if strings.EqualFold(strings.TrimSpace(f), name) {
+			return true
+		}
+	}
+	return false
 }
 
 // creditWantedMissing reports whether the file is missing any of the fields the
@@ -393,33 +545,27 @@ func writeCreditFields(info *tag.AudioInfo, credit tag.Credit, fields []string) 
 // is done before it starts, and saying "already tagged" is a better answer than
 // searching the catalogue for something the file does not need.
 func creditWantedMissing(info *tag.AudioInfo, fields []string) bool {
-	want := func(name string) bool {
-		if len(fields) == 0 {
-			return true
-		}
-		for _, f := range fields {
-			if strings.EqualFold(strings.TrimSpace(f), name) {
-				return true
-			}
-		}
-		return false
-	}
-	return (want("id") && info.MusicID == 0) ||
-		(want("title") && strings.TrimSpace(info.Title) == "") ||
-		(want("artist") && len(info.Artists) == 0) ||
-		(want("album") && strings.TrimSpace(info.Album) == "")
-}
-
-// creditHasName reports whether a credit carries anything to name a track by.
-// tag.Credit's own version is unexported, and this package needs the same
-// answer for the one check below.
-func creditHasName(c tag.Credit) bool {
-	return c.Title != "" || len(c.Artists) > 0 || c.Album != ""
+	return (fieldWanted(fields, "id") && info.MusicID == 0) ||
+		(fieldWanted(fields, "title") && strings.TrimSpace(info.Title) == "") ||
+		(fieldWanted(fields, "artist") && len(info.Artists) == 0) ||
+		(fieldWanted(fields, "album") && strings.TrimSpace(info.Album) == "") ||
+		(fieldWanted(fields, "year") && info.Year == 0) ||
+		(fieldWanted(fields, "track") && info.Track == 0) ||
+		(fieldWanted(fields, "disc") && info.Disc == 0) ||
+		(fieldWanted(fields, "label") && strings.TrimSpace(info.Label) == "")
 }
 
 // creditFields keeps the parts of a credit the batch was asked to write, named
-// the way the page names them: "id", "title", "artist", "album". An empty list
-// means all of them.
+// the way the page names them: "id", "title", "artist", "album", "year",
+// "track", "disc" and "label". An empty list means all of them.
+//
+// AlbumID is deliberately not filtered. It is not one of the page's fields —
+// nothing shows it and no box ticks it — it is the release's machine-readable
+// id, and the album lookup this batch just made is where it becomes known. A
+// file that keeps it needs no search when the next batch asks about a catalogue
+// field, so dropping it because "album" happened not to be ticked would throw
+// away the request that was just spent learning it. tag.applyCredit writes it
+// only when the file has no id of its own.
 func creditFields(c tag.Credit, fields []string) tag.Credit {
 	if len(fields) == 0 {
 		return c
@@ -439,6 +585,18 @@ func creditFields(c tag.Credit, fields []string) tag.Credit {
 	}
 	if !keep["album"] {
 		c.Album = ""
+	}
+	if !keep["year"] {
+		c.Year = 0
+	}
+	if !keep["track"] {
+		c.Track = 0
+	}
+	if !keep["disc"] {
+		c.Disc = 0
+	}
+	if !keep["label"] {
+		c.Label = ""
 	}
 	return c
 }

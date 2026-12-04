@@ -59,6 +59,13 @@ type audioEntry struct {
 	Album      string   `json:"album,omitempty"`
 	MusicID    int64    `json:"musicId,omitempty"`
 	DurationMS int64    `json:"durationMs,omitempty"`
+	// The release's own description, read the same tolerant way tag.Inspect
+	// reads it. The info page shows them beside the name; a zero or an empty
+	// value means the file does not carry one.
+	Year  int    `json:"year,omitempty"`
+	Track int    `json:"track,omitempty"`
+	Disc  int    `json:"disc,omitempty"`
+	Label string `json:"label,omitempty"`
 	// NoLyrics says the catalogue has no lyrics for this exact file, so a scan
 	// leaves it out of the batches that exist to fetch some. See
 	// store.NoLyricsMarked: the mark is advice, not a lock.
@@ -251,6 +258,10 @@ func inspectOne(path, lrcDir string) audioEntry {
 	e.Title = info.Title
 	e.Artists = info.Artists
 	e.Album = info.Album
+	e.Year = info.Year
+	e.Track = info.Track
+	e.Disc = info.Disc
+	e.Label = info.Label
 	e.MusicID = info.MusicID
 	e.AlbumID = info.AlbumID
 	e.ArtistIDs = info.ArtistIDs

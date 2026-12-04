@@ -77,20 +77,45 @@ func (l Lyrics) Equal(o Lyrics) bool {
 // So the moment a match is confirmed is the moment to write the identity in,
 // because that is when it is known for free.
 //
+// The release's own description rides along in the same credit — the year, the
+// track's position, the disc and the label — because the album lookup that
+// settles which release a track came from is also where those values are known.
+// They are optional: a credit that carries none of them says nothing about
+// them, and a zero never means "clear what the file has".
+//
 // Filling is one-way: a value the file already carries is never replaced. The
 // file's own tags are the user's, and a search result is only ever a guess.
 type Credit struct {
 	MusicID int64
+	// AlbumID is the catalogue's id for the release. It is written into the
+	// file when the file does not carry one, so the next lookup needs no
+	// search; it is never used to replace an id the file already has.
+	AlbumID int64
 	Title   string
 	Artists []string
 	Album   string
+	Year    int
+	Track   int
+	Disc    int
+	Label   string
 }
 
-// Fills reports whether this credit has a name the file is missing.
+// Fills reports whether this credit has something the file is missing.
+//
+// Only what the credit actually carries counts: a zero or an empty field means
+// "not known", never "clear it". The four catalogue values are also held to
+// the range the writers accept, because a value they cannot write is not a gap
+// worth reporting — the next pass would ask for the same fill and nothing
+// would change.
 func (c Credit) Fills(info *AudioInfo) bool {
 	return (c.Title != "" && strings.TrimSpace(info.Title) == "") ||
 		(len(c.Artists) > 0 && len(info.Artists) == 0) ||
-		(c.Album != "" && strings.TrimSpace(info.Album) == "")
+		(c.Album != "" && strings.TrimSpace(info.Album) == "") ||
+		(c.AlbumID != 0 && info.AlbumID == 0) ||
+		(saneYear(c.Year) != 0 && info.Year == 0) ||
+		(saneNumber(c.Track) != 0 && info.Track == 0) ||
+		(saneNumber(c.Disc) != 0 && info.Disc == 0) ||
+		(strings.TrimSpace(c.Label) != "" && strings.TrimSpace(info.Label) == "")
 }
 
 // hasName reports whether the credit carries anything to identify a track by.
@@ -98,6 +123,23 @@ func (c Credit) Fills(info *AudioInfo) bool {
 // searches by.
 func (c Credit) hasName() bool {
 	return c.Title != "" || len(c.Artists) > 0 || c.Album != ""
+}
+
+// hasCatalogue reports whether the credit carries any of the release's own
+// description a writer would put in a file: the album id, the year, this
+// track's position, the disc, or the label.
+//
+// The values are held to the ranges the writers accept, so a nonsense value
+// still counts as nothing to write. This is not the same question hasName
+// answers: the info page lets a user ask for only these fields, and in that
+// batch the credit deliberately carries no name and no song id. Such a write
+// is still the write the user asked for.
+func (c Credit) hasCatalogue() bool {
+	return c.AlbumID != 0 ||
+		saneYear(c.Year) != 0 ||
+		saneNumber(c.Track) != 0 ||
+		saneNumber(c.Disc) != 0 ||
+		strings.TrimSpace(c.Label) != ""
 }
 
 // SetLyrics writes lyrics into an existing audio file, in place.
@@ -120,9 +162,13 @@ func SetLyrics(path string, l Lyrics, credit Credit, onProgress ProgressFunc) (e
 	return setTags(path, &l, credit, onProgress)
 }
 
-// SetCredit writes what a confirmed match knows about a track — its id, and the
-// title, artists and album the file was missing — and leaves its lyrics exactly
-// as they are.
+// SetCredit writes what a confirmed match knows about a track — its id, the
+// title, artists and album the file was missing, and the release's own
+// description — and leaves its lyrics exactly as they are.
+//
+// A credit that carries only the release's description is a write too: the
+// info page lets a user ask for just those fields, and in that batch the
+// matched name is deliberately not part of the credit.
 //
 // It exists for the track the catalogue has no lyrics for. The match is still
 // worth writing: a player names and looks a track up by its tags, and every
@@ -140,7 +186,9 @@ func SetCredit(path string, credit Credit, onProgress ProgressFunc) (err error) 
 // lyrics already in the file are carried through untouched.
 func setTags(path string, l *Lyrics, credit Credit, onProgress ProgressFunc) (err error) {
 	if l == nil {
-		if credit.MusicID == 0 && !credit.hasName() {
+		// A credit is worth writing when it carries an id, a name, or any of
+		// the release's own description; see hasCatalogue.
+		if credit.MusicID == 0 && !credit.hasName() && !credit.hasCatalogue() {
 			return errors.New("tag: nothing to write")
 		}
 	} else if l.Empty() && !credit.hasName() {
@@ -248,6 +296,14 @@ func applyCredit(c *vorbisComments, credit Credit) {
 	if credit.MusicID != 0 {
 		c.set("NETEASE_MUSIC_ID", strconv.FormatInt(credit.MusicID, 10))
 	}
+	// The album id is filled only when the file has none. The song id is
+	// rewritten from a confirmed match because it names the recording; the
+	// album id names the release the recording was taken from, and a file that
+	// already carries one is probably right about it. An unreadable value
+	// counts as no id at all, or Fills would report a gap nothing can close.
+	if credit.AlbumID != 0 && albumIDFromComments(c) == 0 {
+		c.set("NETEASE_ALBUM_ID", strconv.FormatInt(credit.AlbumID, 10))
+	}
 	// The identity a player needs before it will look the lyrics up; see
 	// Credit. Each field is filled only when the file has nothing there, and a
 	// field that is present but blank is overwritten in place rather than
@@ -271,6 +327,24 @@ func applyCredit(c *vorbisComments, credit Credit) {
 	}
 	if !c.has("ALBUM") {
 		c.set("ALBUM", credit.Album)
+	}
+
+	// The release's own description takes the same one-way fill. The checks go
+	// through the readers rather than looking for the key alone: a stored
+	// value this package cannot read — "0", "9999", a date it cannot make
+	// sense of — is reported as unknown, and leaving it in place would make
+	// Credit.Fills ask for the same fill on every pass.
+	if y := saneYear(credit.Year); y != 0 && yearFromComments(c) == 0 {
+		c.set("DATE", strconv.Itoa(y))
+	}
+	if n := saneNumber(credit.Track); n != 0 && trackFromComments(c) == 0 {
+		c.set("TRACKNUMBER", strconv.Itoa(n))
+	}
+	if n := saneNumber(credit.Disc); n != 0 && discFromComments(c) == 0 {
+		c.set("DISCNUMBER", strconv.Itoa(n))
+	}
+	if strings.TrimSpace(credit.Label) != "" && !c.has("LABEL") && !c.has("ORGANIZATION") {
+		c.set("LABEL", credit.Label)
 	}
 }
 
@@ -433,6 +507,53 @@ func rewriteMP3Lyrics(src, dst *os.File, head []byte, l *Lyrics, credit Credit, 
 	fill(frameArtists, strings.Join(credit.Artists, "; "))
 	fill(frameAlbum, credit.Album)
 
+	// carried reports whether the file already holds a usable value for a
+	// numeric field. Mere presence is not enough: a stored "0" or a value out
+	// of range reads back as unknown, so treating it as the file's own would
+	// make Credit.Fills ask for the same fill on every pass.
+	carried := func(parse func(string) int, ids ...string) bool {
+		for _, fr := range kept {
+			for _, id := range ids {
+				if fr.ID == id && parse(decodeTextFrame(fr.Body)) != 0 {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	// The release's own description, filled the same one-way way. A year may
+	// be stored under either spelling — TYER is what this package writes,
+	// TDRC is what a 2.4 tagger wrote — and either one counts as the file's
+	// when it holds a value that can be read.
+	//
+	// A numeric field replaces its existing frame rather than appending a
+	// second one: this is only reached when the stored value did not read back
+	// as a number, and the frame that holds it is still the field's own place
+	// in the tag.
+	replaceOrAdd := func(ids []string, value string) {
+		for i, fr := range kept {
+			for _, id := range ids {
+				if fr.ID == id {
+					kept[i] = id3Frame{ID: id, Body: textFrame(value)}
+					return
+				}
+			}
+		}
+		kept = append(kept, id3Frame{ID: ids[0], Body: textFrame(value)})
+	}
+	if y := saneYear(credit.Year); y != 0 && !carried(parseYear, frameYear, frameRecordingTime) {
+		replaceOrAdd([]string{frameYear, frameRecordingTime}, strconv.Itoa(y))
+	}
+	if n := saneNumber(credit.Track); n != 0 && !carried(parseNumber, frameTrack) {
+		replaceOrAdd([]string{frameTrack}, strconv.Itoa(n))
+	}
+	if n := saneNumber(credit.Disc); n != 0 && !carried(parseNumber, frameDisc) {
+		replaceOrAdd([]string{frameDisc}, strconv.Itoa(n))
+	}
+	if strings.TrimSpace(credit.Label) != "" {
+		fill(framePublisher, credit.Label)
+	}
+
 	add := func(desc, value string) {
 		if value != "" {
 			kept = append(kept, id3Frame{ID: frameUserText, Body: txxxFrame(desc, value)})
@@ -458,6 +579,11 @@ func rewriteMP3Lyrics(src, dst *os.File, head []byte, l *Lyrics, credit Credit, 
 	if credit.MusicID != 0 {
 		add("NETEASE_MUSIC_ID", strconv.FormatInt(credit.MusicID, 10))
 	}
+	// The album id is filled only when the file does not already carry a
+	// readable one; see Credit.AlbumID.
+	if credit.AlbumID != 0 {
+		kept = fillIDFrame(kept, "NETEASE_ALBUM_ID", credit.AlbumID)
+	}
 
 	var body []byte
 	for _, fr := range kept {
@@ -478,6 +604,32 @@ func rewriteMP3Lyrics(src, dst *os.File, head []byte, l *Lyrics, credit Credit, 
 		return err
 	}
 	return copyAudio(src, dst, total, onProgress)
+}
+
+// fillIDFrame writes a NetEase id as a user-text frame unless the file already
+// carries a readable value under that description.
+//
+// A value that does not parse as an id is no more the file's own than a
+// missing frame: Inspect reports it as zero, so leaving it in place would make
+// Credit.Fills ask for the same fill on every pass. It is replaced in place
+// rather than joined by a second frame with the same description.
+func fillIDFrame(frames []id3Frame, description string, id int64) []id3Frame {
+	value := strconv.FormatInt(id, 10)
+	for i, fr := range frames {
+		if fr.ID != frameUserText {
+			continue
+		}
+		desc, existing, ok := parseTXXX(fr.Body)
+		if !ok || !strings.EqualFold(desc, description) {
+			continue
+		}
+		if parseInt64(existing) != 0 {
+			return frames
+		}
+		frames[i] = id3Frame{ID: frameUserText, Body: txxxFrame(description, value)}
+		return frames
+	}
+	return append(frames, id3Frame{ID: frameUserText, Body: txxxFrame(description, value)})
 }
 
 // isLyricKey reports whether a user-text frame belongs to the lyrics this
@@ -530,6 +682,15 @@ type AudioInfo struct {
 	Title   string
 	Artists []string
 	Album   string
+
+	// The release's own description, read the tolerant way; see fields.go.
+	// All four are zero or empty when the file does not carry a usable value,
+	// so a caller comparing them against a credit does not have to know which
+	// spelling the writer used.
+	Year  int
+	Track int
+	Disc  int
+	Label string
 
 	// The platform's own identifiers, read back from the keys this package
 	// writes. A file that predates them, or that was tagged by something else,
@@ -596,6 +757,10 @@ func Inspect(path string) (*AudioInfo, error) {
 				}
 				info.Title, _ = c.get("TITLE")
 				info.Album, _ = c.get("ALBUM")
+				info.Year = yearFromComments(c)
+				info.Track = trackFromComments(c)
+				info.Disc = discFromComments(c)
+				info.Label = labelFromComments(c)
 				if v, ok := c.get("NETEASE_MUSIC_ID"); ok {
 					info.MusicID = parseInt64(v)
 				}
@@ -620,6 +785,11 @@ func Inspect(path string) (*AudioInfo, error) {
 
 	case len(head) >= 3 && string(head[:3]) == "ID3":
 		info.Format = FormatMP3
+		// TDRC is the 2.4 spelling of the release date. It is collected
+		// separately rather than assigned where it is found, because TYER —
+		// the 2.3 frame this package writes — is the better answer when a tag
+		// carries both.
+		var recordingTime string
 		for _, fr := range readID3FramesLenient(f, head) {
 			switch fr.ID {
 			case frameTitle:
@@ -628,6 +798,16 @@ func Inspect(path string) (*AudioInfo, error) {
 				info.Artists = append(info.Artists, splitArtists(decodeTextFrame(fr.Body))...)
 			case frameAlbum:
 				info.Album = decodeTextFrame(fr.Body)
+			case frameYear:
+				info.Year = parseYear(decodeTextFrame(fr.Body))
+			case frameRecordingTime:
+				recordingTime = decodeTextFrame(fr.Body)
+			case frameTrack:
+				info.Track = parseNumber(decodeTextFrame(fr.Body))
+			case frameDisc:
+				info.Disc = parseNumber(decodeTextFrame(fr.Body))
+			case framePublisher:
+				info.Label = decodeTextFrame(fr.Body)
 			case frameLyrics:
 				info.Lyrics.Merged = parseUSLT(fr.Body)
 			case framePicture:
@@ -665,6 +845,9 @@ func Inspect(path string) (*AudioInfo, error) {
 					}
 				}
 			}
+		}
+		if info.Year == 0 {
+			info.Year = parseYear(recordingTime)
 		}
 		return info, nil
 

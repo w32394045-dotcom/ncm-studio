@@ -51,17 +51,50 @@ const searchReply = `{"code":200,"result":{"songCount":3,"songs":[
 const lyricReply = `{"code":200,"lrc":{"lyric":"[00:01.000]きみのこえ\n[00:05.000]ひめごと"},
  "tlyric":{"lyric":"[00:01.000]你的声音\n[00:05.000]秘密"}}`
 
-// catalogue stands in for NetEase. It answers both endpoints this feature uses
-// and records which were asked, because several tests assert that a search was
-// *not* made.
+// albumReply is the release the two versions above sit on. The catalogue states
+// the year as milliseconds, calls the label a company, and lists every track
+// with the position and disc it occupies — which is where the track and disc
+// numbers in an individual file come from.
+const albumReply = `{"code":200,"album":{"id":18905,"name":"ひめごと*クライシスターズ",
+ "company":"Lantis","publishTime":1059580800000,"subType":"录音室版"},
+ "songs":[{"id":2008993850,"no":1,"disc":1},
+          {"id":2008994719,"no":2,"disc":1},
+          {"id":2008994720,"no":3,"disc":1}]}`
+
+// searchReplyWithAlbum is the same search as searchReply, with the release's own
+// id and date included — the shape the real endpoint answers with, and what lets
+// a result name the album without a second search.
+const searchReplyWithAlbum = `{"code":200,"result":{"songCount":3,"songs":[
+ {"id":2008993850,"name":"ひめごと*クライシスターズ",
+  "artists":[{"name":"高野麻里佳"},{"name":"石原夏織"},{"name":"金元寿子"},{"name":"津田美波"}],
+  "album":{"id":18905,"name":"ひめごと*クライシスターズ","publishTime":1059580800000},"duration":214253},
+ {"id":2008994719,"name":"ひめごと*クライシスターズ(もみじver.)",
+  "artists":[{"name":"高野麻里佳"},{"name":"石原夏織"},{"name":"金元寿子"},{"name":"津田美波"}],
+  "album":{"id":18905,"name":"ひめごと*クライシスターズ","publishTime":1059580800000},"duration":214253},
+ {"id":2008994720,"name":"ひめごと*クライシスターズ(かえでver.)",
+  "artists":[{"name":"高野麻里佳"},{"name":"石原夏織"},{"name":"金元寿子"},{"name":"津田美波"}],
+  "album":{"id":18905,"name":"ひめごと*クライシスターズ","publishTime":1059580800000},"duration":214253}]}}`
+
+// catalogue stands in for NetEase. It answers the three endpoints this feature
+// uses and records which were asked, because several tests assert that a search
+// or an album lookup was *not* made.
 type catalogue struct {
 	search string
 	lyric  string
+	album  string
+	// song is the per-song answer, which is what a file carrying a song id and
+	// no album id is answered with; see lyric.(*Client).Song.
+	song   string
 	status int
+	// albumStatus fails only the album call, so a test can prove that a lookup
+	// which cannot answer still leaves the rest of the write working.
+	albumStatus int
 
 	mu       sync.Mutex
 	searched []string
 	fetched  []string
+	albums   []string
+	songs    []string
 }
 
 func (c *catalogue) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -69,7 +102,17 @@ func (c *catalogue) RoundTrip(req *http.Request) (*http.Response, error) {
 	body := ""
 
 	c.mu.Lock()
+	status := c.status
 	switch {
+	case strings.Contains(path, "songdetail"):
+		c.songs = append(c.songs, req.URL.Query().Get("ids"))
+		body = c.song
+	case strings.Contains(path, "album"):
+		c.albums = append(c.albums, pathBase(req.URL.Path))
+		body = c.album
+		if c.albumStatus != 0 {
+			status = c.albumStatus
+		}
 	case strings.Contains(path, "search"):
 		c.searched = append(c.searched, req.URL.Query().Get("s"))
 		body = c.search
@@ -79,7 +122,6 @@ func (c *catalogue) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	c.mu.Unlock()
 
-	status := c.status
 	if status == 0 {
 		status = http.StatusOK
 	}
@@ -104,6 +146,20 @@ func (c *catalogue) fetches() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]string(nil), c.fetched...)
+}
+
+func (c *catalogue) albumFetches() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.albums...)
+}
+
+// songFetches is what the per-song fallback was asked; the point of that
+// fallback is that it is asked once per track and then answered from the tags.
+func (c *catalogue) songFetches() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.songs...)
 }
 
 // harness is one test's world: a settings store, a catalogue, and a processor
@@ -137,12 +193,43 @@ func newHarness(t *testing.T, mode store.LyricsMode) *harness {
 	client.MinInterval = 0
 	client.SearchMinInterval = 0
 
+	// The album endpoint is addressed separately from the lyric and search ones,
+	// so the fake has to be pointed at as well. The variable is process-wide, so
+	// it is restored when the test ends and the next harness starts clean.
+	oldAlbumEndpoint := lyric.AlbumEndpoint
+	lyric.AlbumEndpoint = "http://album.test/api/album"
+	t.Cleanup(func() { lyric.AlbumEndpoint = oldAlbumEndpoint })
+	// The second spelling is disabled rather than pointed at the fake: a test
+	// must never reach the real API through the fallback, and a failure here is
+	// about one endpoint's answer. The fallback itself is covered in the lyric
+	// package's own tests.
+	oldAlbumFallback := lyric.AlbumFallbackEndpoint
+	lyric.AlbumFallbackEndpoint = ""
+	t.Cleanup(func() { lyric.AlbumFallbackEndpoint = oldAlbumFallback })
+	// The per-song call is a third address of its own, and a file with a song id
+	// and no album id is answered through it; a test must never reach the real
+	// API.
+	oldSongDetail := lyric.SongDetailEndpoint
+	lyric.SongDetailEndpoint = "http://songdetail.test/api/songdetail"
+	t.Cleanup(func() { lyric.SongDetailEndpoint = oldSongDetail })
+
 	h := &harness{dir: home, cat: cat, client: client, store: st}
 	h.processor = Processor(Options{
 		Store:   st,
 		Clients: func(string) *lyric.Client { return client },
 	})
 	return h
+}
+
+// creditProcessor is the "fill in the tags" pool's processor, built the same way
+// main builds it: the same store and client as the harness, and stopping at
+// the identity rather than fetching lyrics.
+func (h *harness) creditProcessor() job.Processor {
+	return Processor(Options{
+		Store:      h.store,
+		Clients:    func(string) *lyric.Client { return h.client },
+		CreditOnly: true,
+	})
 }
 
 // flac writes a FLAC fixture carrying the given tags, returning its path.
@@ -176,7 +263,13 @@ func (h *harness) flac(t *testing.T, name string, tags *tag.Tags) string {
 
 func run(t *testing.T, h *harness, it *job.Item) job.Result {
 	t.Helper()
-	res, err := h.processor(context.Background(), it, func(string, int64, int64) {})
+	return runWith(t, h.processor, it)
+}
+
+// runWith runs one item through a processor the way the pool would.
+func runWith(t *testing.T, proc job.Processor, it *job.Item) job.Result {
+	t.Helper()
+	res, err := proc(context.Background(), it, func(string, int64, int64) {})
 	if err != nil {
 		t.Fatalf("processor: %v", err)
 	}
@@ -316,6 +409,46 @@ func TestBackfillSearchesAndPicksTheRightVersion(t *testing.T) {
 	}
 	if info.MusicID != himegotoID {
 		t.Errorf("music id = %d, want it recorded in the file", info.MusicID)
+	}
+}
+
+// TestBackfillLyricsPathWritesTheSearchsReleaseWithoutAnAlbumRequest pins the
+// one difference between the two paths: a lyrics backfill does not go looking
+// for albums. It writes whatever the confirmed match already carried — and the
+// search answer carries the album id and the year, so those cost nothing.
+func TestBackfillLyricsPathWritesTheSearchsReleaseWithoutAnAlbumRequest(t *testing.T) {
+	h := newHarness(t, store.LyricsEmbed)
+	h.cat.search = searchReplyWithAlbum
+	h.cat.album = albumReply
+
+	path := h.flac(t, himegotoName, &tag.Tags{
+		Title:   himegotoTitle,
+		Artists: strings.Split(himegotoCast, "; "),
+	})
+	res := run(t, h, &job.Item{ID: "a", Path: path, Name: himegotoName})
+	if res.State != "" && res.State != job.Done {
+		t.Fatalf("state = %q (%s), want done", res.State, res.Reason)
+	}
+	if got := h.cat.albumFetches(); len(got) != 0 {
+		t.Errorf("the lyrics path fetched albums: %v", got)
+	}
+
+	after, err := tag.Inspect(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.HasLyrics() {
+		t.Error("no lyrics were written")
+	}
+	if after.Year != 2003 || after.AlbumID != 18905 {
+		t.Errorf("release = year %d album id %d, want the values the search answer carried",
+			after.Year, after.AlbumID)
+	}
+	// The label and the position exist only in the album call, which this path
+	// deliberately does not make.
+	if after.Label != "" || after.Track != 0 {
+		t.Errorf("label/track = %q/%d, want them left unknown without an album lookup",
+			after.Label, after.Track)
 	}
 }
 
@@ -717,6 +850,9 @@ func TestSearchRefusalIsSkippedNotFailed(t *testing.T) {
 	if res.Reason != rateLimitedReason {
 		t.Errorf("reason = %q, want %q", res.Reason, rateLimitedReason)
 	}
+	if !res.SearchLimited {
+		t.Error("the lyrics path did not flag the row for retry")
+	}
 	if len(h.cat.fetches()) != 0 {
 		t.Error("a refused search still fetched lyrics")
 	}
@@ -759,4 +895,14 @@ func TestCreditBatchSearchesOncePerAlbum(t *testing.T) {
 	if n := len(h.cat.searches()); n != 1 {
 		t.Errorf("searches = %d, want 1 album lookup for the whole album", n)
 	}
+}
+
+// pathBase is the last segment of a URL path. The album call puts the id there
+// rather than in a query, so that is what a fake catalogue has to read back.
+func pathBase(p string) string {
+	p = strings.TrimRight(p, "/")
+	if i := strings.LastIndexByte(p, '/'); i >= 0 {
+		return p[i+1:]
+	}
+	return p
 }

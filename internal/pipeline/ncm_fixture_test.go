@@ -177,21 +177,41 @@ func coverArt() []byte {
 	return b
 }
 
-// catalogue stands in for the two NetEase endpoints and records which were
-// asked, because several tests assert that a search was *not* made.
+// catalogue stands in for the three NetEase endpoints and records which were
+// asked, because several tests assert that a search or an album lookup was *not*
+// made.
 type catalogue struct {
 	search string
 	lyric  string
+	album  string
+	// song is the per-song answer, which is what a container without an album
+	// id falls back to; see lyric.(*Client).Song.
+	song string
+	// albumStatus fails only the album call, so a test can prove a conversion
+	// survives a release detail the catalogue will not serve.
+	albumStatus int
 
 	mu       sync.Mutex
 	searched []string
 	fetched  []string
+	albums   []string
+	songs    []string
 }
 
 func (c *catalogue) RoundTrip(req *http.Request) (*http.Response, error) {
 	body := ""
+	status := http.StatusOK
 	c.mu.Lock()
 	switch {
+	case strings.Contains(req.URL.Path, "songdetail"):
+		c.songs = append(c.songs, req.URL.Query().Get("ids"))
+		body = c.song
+	case strings.Contains(req.URL.Path, "album"):
+		c.albums = append(c.albums, pathBase(req.URL.Path))
+		body = c.album
+		if c.albumStatus != 0 {
+			status = c.albumStatus
+		}
 	case strings.Contains(req.URL.Path, "search"):
 		c.searched = append(c.searched, req.URL.Query().Get("s"))
 		body = c.search
@@ -205,7 +225,7 @@ func (c *catalogue) RoundTrip(req *http.Request) (*http.Response, error) {
 		body = "{}"
 	}
 	return &http.Response{
-		StatusCode: http.StatusOK,
+		StatusCode: status,
 		Header:     http.Header{"Content-Type": {"application/json"}},
 		Body:       io.NopCloser(strings.NewReader(body)),
 		Request:    req,
@@ -224,10 +244,43 @@ func (c *catalogue) fetches() []string {
 	return append([]string(nil), c.fetched...)
 }
 
+func (c *catalogue) albumFetches() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.albums...)
+}
+
+// songFetches is what the per-song fallback was asked, because the point of that
+// fallback is that it is asked once and then never again.
+func (c *catalogue) songFetches() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.songs...)
+}
+
 // fakeLyricClient is a lyric client wired to a catalogue with the pacing off, so
 // a test pays only for the calls it is actually about.
 func fakeLyricClient(t *testing.T, cat *catalogue) *lyric.Client {
 	t.Helper()
+	// The album endpoint is addressed separately from the lyric and search ones,
+	// so the fake has to be pointed at as well. The variable is process-wide, so
+	// it is restored when the test ends and the next client starts clean.
+	oldAlbumEndpoint := lyric.AlbumEndpoint
+	lyric.AlbumEndpoint = "http://album.test/api/album"
+	t.Cleanup(func() { lyric.AlbumEndpoint = oldAlbumEndpoint })
+	// The second spelling is disabled rather than pointed at the fake: a test
+	// must never reach the real API through the fallback, and a failure here is
+	// about one endpoint's answer. The fallback itself is covered in the lyric
+	// package's own tests.
+	oldAlbumFallback := lyric.AlbumFallbackEndpoint
+	lyric.AlbumFallbackEndpoint = ""
+	t.Cleanup(func() { lyric.AlbumFallbackEndpoint = oldAlbumFallback })
+	// The per-song call is a third address of its own: a container without an
+	// album id is answered through it, and a test must never reach the real API.
+	oldSongDetail := lyric.SongDetailEndpoint
+	lyric.SongDetailEndpoint = "http://songdetail.test/api/songdetail"
+	t.Cleanup(func() { lyric.SongDetailEndpoint = oldSongDetail })
+
 	c := lyric.NewClient(t.TempDir())
 	c.Endpoint = "http://lyric.test/api/song/lyric"
 	c.SearchEndpoint = "http://search.test/api/search/get/web"
@@ -235,4 +288,14 @@ func fakeLyricClient(t *testing.T, cat *catalogue) *lyric.Client {
 	c.MinInterval = 0
 	c.SearchMinInterval = 0
 	return c
+}
+
+// pathBase is the last segment of a URL path. The album call puts the id there
+// rather than in a query, so that is what a fake catalogue has to read back.
+func pathBase(p string) string {
+	p = strings.TrimRight(p, "/")
+	if i := strings.LastIndexByte(p, '/'); i >= 0 {
+		return p[i+1:]
+	}
+	return p
 }

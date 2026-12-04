@@ -110,15 +110,50 @@ node tools/check-static.cjs
   reason `"rate-limited"`（页面翻成「网易云限流，稍后再试」），**不要**当失败——否则一整批
   全是红行，而实际查到的结果已经缓存、下一次接着走。别把登录墙（`ErrSearchUnavailable`）
   也当限流：那不是等一会儿能好的事。
+- **被限流的行要带上 `SearchLimited`，翻页也认得出。** 它同时出现在 `job.Result` 和事件里的
+  `job.Item` 上，是三个页面「限流时自动重试」的唯一依据：转换页（`#autoRetry` +
+  `scheduleConvertRetry`）、补信息页（`#creditAutoRetry` + `scheduleCreditRetry`）、
+  补歌词页（`#lyricAutoRetry` + `scheduleLyricRetry`）。三处都是同一个形状：批次结束后只把
+  被拒的那几个文件、等 90 秒、最多 6 轮再发一次；页面上显示倒计时，手动开始/停止会取消它。
+  补歌词和补信息用的是服务端 `/api/*/state` 里的行，不是页面自己收到的那些事件——中途打开
+  页面的人也能看到被拒的行并重试。
 - **一整张专辑只查一次**：`backfill` 的 `albumSearch` 用「专辑名 + 歌手」`client.Search(..., 50)`
   拿到专辑曲目，再让每个文件用 `lyric.Decide` 在结果里认领自己（歌名/版本/时长都要对）。
   目前只在 `CreditOnly`（补信息页）启用，那里是按整张专辑跑的；文件没专辑标签或在结果里
   认不出自己时，退回按歌名搜索。
+- **一个专辑的年份/音轨号/碟号/公司，一次请求就够**：`lyric.(*Client).Album(ctx, albumID)`
+  先打 `https://music.163.com/api/v1/album/<id>`，被拒（实测 `code:-462`「绑定手机后…」的
+  验证墙）时再打旧的 `https://music.163.com/api/album/<id>`——两条路都是把 id 当**路径段**，
+  `?id=` 的写法实测回「接口未找到」。新写法一次拿到 `album.publishTime`、`album.company`、
+  `album.subType` 和每首歌的 `no` 与 `cd`（碟号，字符串 `"01"`），旧写法是数字的 `disc`；
+  两个形状用一个结构体读。实测 7–36 KB / 0.3 秒。答案缓存在 client 的内存里（`albumCache`，
+  自己的互斥锁：不能拿 `c.mu` 跨请求，那是 pace 的锁），一张专辑整个批次只查一次；「目录
+  里没有这个专辑」缓存成 `nil`，**传输/协议失败不缓存**——失败不是答案，下一轮才是重试。
+  `publishTime` 是毫秒时间戳，可能为负（1965 年的发行实测是 `-139017600000`），也可能是
+  明显错的未来日期，所以只接受 1900–今年+1，音轨号/碟号只接受 1–999，其余当 0（不知道）。
+- **文件没有专辑 id 时走歌曲详情**：`lyric.(*Client).Song(ctx, musicID)` 打
+  `https://music.163.com/api/song/detail?ids=[<id>]`，同样给出 `album.publishTime`、
+  `album.company`、`album.id` 和这首歌的 `no` / `disc`（碟号在这个接口里是字符串）。
+  这条路的现实理由很硬：**老库 86 个文件里 0 个带 `NETEASE_ALBUM_ID`**——这一版之前从不写
+  它——所以只按专辑 id 找的话，补信息页对老库一个字段也补不出来。`Song` 的答案也会缓存，
+  而它查到的专辑 id 会随同一次写入进文件，于是同一张专辑的第二个文件走的是更便宜的专辑接口。
 - **「补信息」页是独立的池和处理器模式，不是补歌词的开关。** `backfill.Options.CreditOnly`
   让现有处理器在匹配完就停：不取歌词、不写 `.lrc`。每项要写哪几项由 `job.Item.Fields`
-  （`id`/`title`/`artist`/`album`，空 = 全部）决定，`creditFields` 负责裁剪，`creditWantedMissing`
-  先判断文件是否真缺被勾的那几项、`writeCreditFields` 只填空字段。页面走 `/api/credit/state`、
-  `/api/credit/start`、`/api/credit/cancel`，事件在 `/api/stream` 上的 `m:"credit"`。
+  （`id`/`title`/`artist`/`album`/`year`/`track`/`disc`/`label`，空 = 全部）决定，
+  `creditFields` 负责裁剪，`creditWantedMissing` 先判断文件是否真缺被勾的那几项、
+  `writeCreditFields` 只填空字段。`wantsCatalogue` 决定要不要花那次专辑请求：只勾身份信息
+  就不查专辑。`creditFromAlbum` 的专辑 id 优先用文件自己的（它对这次匹配有发言权），没有
+  才用匹配结果带回来的；请求失败时保留搜索答案里已经给的年份和专辑 id，只让公司/音轨/碟号
+  留空——这四项永远不是失败一个文件的理由。`creditFields` 不裁剪 `AlbumID`：页面上没有
+  这个勾选框，它是刚花一次请求换来的键，丢掉它下一轮就得再搜一次（`tag.applyCredit` 仍然
+  只在文件没有时才写）。页面走 `/api/credit/state`、`/api/credit/start`、`/api/credit/cancel`，
+  事件在 `/api/stream` 上的 `m:"credit"`。
+- **转换时也写这四项**：`pipeline.fillReleaseTags` 在写标签之前用同一个 `client.Album` 查一次
+  （容器自己的 `AlbumID`，没有就用按名字搜到的），只填空着的字段，失败**不加 warning、
+  不失败**——解密出来的音频才是用户要的东西，没有网络也得能转。它不看歌词模式：这些不是
+  歌词。容器既没有专辑 id 也没有搜到专辑时，退回 `client.Song` 问一次，并把查到的专辑 id
+  写进文件。界面上「唱片公司」不计入"缺什么"（`creditMissing` 里没有它）：很多发行本来
+  没有公司，让一个补不上的字段把行永久留在"缺信息"是更糟的体验。
 - **界面端口在不带 `-port` 时从 8000–9000 随机选**（`pickRandomListener`），只有显式传了
   `-port` 才走 `pickListener` 的「按指定端口、被占用就顺延」逻辑。判断"显式传了"用
   `flagPassed("port")`——默认值 8080 不能当成用户的选择。
@@ -156,6 +191,16 @@ node tools/check-static.cjs
   只是没有歌词。以前这里直接返回，于是同一张专辑里有歌词的几首写着专辑名、没歌词的全空着。
   注意**不要**用空 `Lyrics` 调 `SetLyrics` 来实现这件事：空时间轴的含义是「这个文件没有
   歌词」，它会真把已有的歌词清掉；`SetCredit`（`setTags` 的 `nil` 时间轴）才是只写身份。
+- **年份/音轨号/碟号/公司是 `tag.Credit` 的另一半，只填不清。** `Credit` 和 `AudioInfo`
+  都有 `Year`/`Track`/`Disc`/`Label`（还有 `Credit.AlbumID`），写进 FLAC 的 `DATE`/
+  `TRACKNUMBER`/`DISCNUMBER`/`LABEL` 和 ID3v2.3 的 `TYER`/`TRCK`/`TPOS`/`TPUB`。读回来
+  比写进去宽容——`DATE` 带日期取年份、`TRACKNUMBER` 带总数取前面的号、也认 `YEAR`/`TRACK`/
+  `ORGANIZATION` 和 v2.4 的 `TDRC`——因为文件可能是别的 tagger 写的。范围检查（年份
+  1900–今年+1、序号 1–999）在 `internal/tag/fields.go`，读写共用一份；超范围的**当没有**，
+  并且允许被可读的值覆盖（否则 `Credit.Fills` 会永远报同一个缺口，每一轮都白复制一遍文件）。
+  `Credit.Fills` 只算 credit 真正带着的值：0/空 = 不知道，绝不表示"把这个字段清掉"。
+  `setTags` 的守卫原本要求 credit 有 id 或名字；补信息页可以只勾这四项，所以 `hasCatalogue`
+  也算"有东西可写"，而 `SetLyrics` 的「没有歌词就没什么可写」那条**没有**放松。
 - **完全并列的两笔搜索结果按搜索排序取第一笔**，这是唯一一处不等人确认的写入（`lyric.Decide`
   的 tie 分支）。理由：分数相等意味着标题、歌手、版本、时长全一样，区别只是同一段录音挂在
   原始专辑还是再版／精选集上——录音和歌词都一样，而拒绝会让这个文件的 ID 和专辑永远是空的

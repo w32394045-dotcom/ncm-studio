@@ -24,9 +24,17 @@ const (
 	frameArtists     = "TPE1"
 	frameAlbum       = "TALB"
 	frameAlbumArtist = "TPE2"
-	frameUserText    = "TXXX"
-	framePicture     = "APIC"
-	frameLyrics      = "USLT"
+	frameYear        = "TYER"
+	frameTrack       = "TRCK"
+	frameDisc        = "TPOS"
+	framePublisher   = "TPUB"
+	// frameRecordingTime is the v2.4 spelling of the year. Nothing here writes
+	// it — this package emits v2.3 — but a 2.4 file given to a rewrite can
+	// carry it, and the reader has to know it by name to find the date.
+	frameRecordingTime = "TDRC"
+	frameUserText      = "TXXX"
+	framePicture       = "APIC"
+	frameLyrics        = "USLT"
 )
 
 // BuildID3v2 renders a complete ID3v2.3 tag for the given metadata. It returns
@@ -71,6 +79,19 @@ func WriteID3v2(w io.Writer, t *Tags) error {
 	} else if len(t.Artists) > 0 {
 		addText(frameAlbumArtist, t.Artists[0])
 	}
+
+	// The release's own description. v2.3 has one frame for each, and a frame
+	// is written only when the value is known and in range; see fields.go.
+	if y := saneYear(t.Year); y != 0 {
+		addText(frameYear, strconv.Itoa(y))
+	}
+	if n := saneNumber(t.Track); n != 0 {
+		addText(frameTrack, strconv.Itoa(n))
+	}
+	if n := saneNumber(t.Disc); n != 0 {
+		addText(frameDisc, strconv.Itoa(n))
+	}
+	addText(framePublisher, t.Label)
 
 	// Lyrics go in USLT, which is the frame players read for timed lyrics, and
 	// again as user text. USLT is what the specification defines, but players

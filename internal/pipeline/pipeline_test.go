@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -634,5 +635,166 @@ func TestProcessUsesTheContainersIDWithoutSearching(t *testing.T) {
 	}
 	if filepath.Base(res.OutputPath) != "Known Artist - Known Title.flac" {
 		t.Errorf("output name = %q, want it from the container's metadata", filepath.Base(res.OutputPath))
+	}
+}
+
+// danzaMeta is the container metadata of the file the tags feature is about: it
+// names its own track and release, so the conversion needs no search and the
+// album id is the container's own.
+const danzaMeta = `{"format":"flac","musicId":2008994719,"musicName":"Danza Kuduro",
+ "artist":[["Lucenzo",0],["Don Omar",0]],"album":"Ritmo Do Brasil","albumId":18905,"duration":214253}`
+
+// danzaAlbumReply is the release the fake catalogue places that track on. The
+// label and the position exist nowhere else, which is why the conversion has to
+// ask for them.
+const danzaAlbumReply = `{"code":200,"album":{"id":18905,"name":"Ritmo Do Brasil",
+ "company":"Lantis","publishTime":1059580800000,"subType":"录音室版"},
+ "songs":[{"id":2008994719,"no":5,"disc":1},{"id":7,"no":6,"disc":1}]}`
+
+// TestProcessWritesTheReleaseFromTheAlbum: a conversion learns the year, the
+// track number, the disc and the label from the album the container named — one
+// request, no search — and writes them into the output file.
+func TestProcessWritesTheReleaseFromTheAlbum(t *testing.T) {
+	cat := &catalogue{album: danzaAlbumReply}
+	client := fakeLyricClient(t, cat)
+
+	dir := t.TempDir()
+	src := writeNCM(t, dir, danzaName, coverArt(), flacPayload(), danzaMeta)
+
+	res, err := Process(context.Background(), src, Options{
+		OutputDir: filepath.Join(dir, "out"),
+		Lyrics:    LyricsOff,
+		Client:    client,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+
+	if got := cat.searches(); len(got) != 0 {
+		t.Errorf("searched although the container named its album: %v", got)
+	}
+	if got := cat.albumFetches(); len(got) != 1 || got[0] != "18905" {
+		t.Errorf("album fetches = %v, want the container's own album id once", got)
+	}
+
+	info, err := tag.Inspect(res.OutputPath)
+	if err != nil {
+		t.Fatalf("Inspect output: %v", err)
+	}
+	if info.Year != 2003 || info.Track != 5 || info.Disc != 1 || info.Label != "Lantis" {
+		t.Errorf("release = year %d track %d disc %d label %q, want the album's values",
+			info.Year, info.Track, info.Disc, info.Label)
+	}
+	// The identity the container carried is unchanged, id and album id included.
+	if info.MusicID != 2008994719 || info.AlbumID != 18905 {
+		t.Errorf("ids = %d/%d, want the container's own", info.MusicID, info.AlbumID)
+	}
+	if info.Title != "Danza Kuduro" || info.Album != "Ritmo Do Brasil" {
+		t.Errorf("name = %q/%q, want the container's", info.Title, info.Album)
+	}
+
+	// A second file from the same album costs no second request: the client
+	// remembers the answer for the life of the process.
+	const repriseMeta = `{"format":"flac","musicId":2008994719,"musicName":"Danza Kuduro (Reprise)",
+	 "artist":[["Lucenzo",0],["Don Omar",0]],"album":"Ritmo Do Brasil","albumId":18905,"duration":214253}`
+	src2 := writeNCM(t, dir, "Lucenzo; Don Omar - Danza Kuduro (Reprise).ncm", coverArt(), flacPayload(), repriseMeta)
+	if _, err := Process(context.Background(), src2, Options{
+		OutputDir: filepath.Join(dir, "out"),
+		Lyrics:    LyricsOff,
+		Client:    client,
+	}, nil); err != nil {
+		t.Fatalf("second Process: %v", err)
+	}
+	if got := cat.albumFetches(); len(got) != 1 {
+		t.Errorf("two files of one album made %d album request(s), want 1", len(got))
+	}
+}
+
+// TestProcessSurvivesAnAlbumTheCatalogueWillNotServe keeps the optional data
+// optional: a release detail the catalogue will not answer adds no warning and
+// fails nothing, and the conversion still produces a complete file.
+func TestProcessSurvivesAnAlbumTheCatalogueWillNotServe(t *testing.T) {
+	cat := &catalogue{albumStatus: http.StatusInternalServerError}
+	client := fakeLyricClient(t, cat)
+
+	dir := t.TempDir()
+	src := writeNCM(t, dir, danzaName, coverArt(), flacPayload(), danzaMeta)
+
+	res, err := Process(context.Background(), src, Options{
+		OutputDir: filepath.Join(dir, "out"),
+		Lyrics:    LyricsOff,
+		Client:    client,
+	}, nil)
+	if err != nil {
+		t.Fatalf("a failed album lookup failed the conversion: %v", err)
+	}
+	if len(res.Warnings) != 0 {
+		t.Errorf("a failed optional lookup added warnings: %v", res.Warnings)
+	}
+	if _, err := os.Stat(res.OutputPath); err != nil {
+		t.Fatalf("no output file: %v", err)
+	}
+
+	info, err := tag.Inspect(res.OutputPath)
+	if err != nil {
+		t.Fatalf("Inspect output: %v", err)
+	}
+	if info.Year != 0 || info.Track != 0 || info.Disc != 0 || info.Label != "" {
+		t.Errorf("release = year %d track %d disc %d label %q, want nothing written from a failed lookup",
+			info.Year, info.Track, info.Disc, info.Label)
+	}
+	// The rest of the conversion is untouched: the file is still the track the
+	// container named.
+	if info.MusicID != 2008994719 || info.Title != "Danza Kuduro" || info.Album != "Ritmo Do Brasil" {
+		t.Errorf("the conversion lost the container's own tags: %+v", info)
+	}
+}
+
+// danzaSongReply is what the per-song fallback answers for a container that names
+// no album: the release id, its date and company, and the track's own position.
+const danzaSongReply = `{"code":200,"songs":[{"id":2008994719,"no":5,"disc":"1",
+ "album":{"id":18905,"name":"Ritmo Do Brasil","company":"Lantis","publishTime":1059580800000,"subType":"录音室版"}}]}`
+
+// TestProcessFallsBackToTheSongCall: the library this program was built for has
+// song ids and no album ids — the album id was never written before this version
+// — so a conversion that could only follow an album id would fill none of the
+// four fields. One per-song call turns the id the container does have into the
+// release, its date, its label and the track's position; the album id it learns
+// is written into the file, so the next file of the same release can use the
+// cheaper album call instead.
+func TestProcessFallsBackToTheSongCall(t *testing.T) {
+	const noAlbumID = `{"format":"flac","musicId":2008994719,"musicName":"Danza Kuduro",
+ "artist":[["Lucenzo",0],["Don Omar",0]],"album":"Ritmo Do Brasil","duration":214253}`
+	cat := &catalogue{song: danzaSongReply}
+	client := fakeLyricClient(t, cat)
+
+	dir := t.TempDir()
+	src := writeNCM(t, dir, danzaName, coverArt(), flacPayload(), noAlbumID)
+
+	res, err := Process(context.Background(), src, Options{
+		OutputDir: filepath.Join(dir, "out"),
+		Lyrics:    LyricsOff,
+		Client:    client,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if got := cat.songFetches(); len(got) != 1 || got[0] != "[2008994719]" {
+		t.Errorf("song fetches = %v, want the container's own song id once", got)
+	}
+
+	info, err := tag.Inspect(res.OutputPath)
+	if err != nil {
+		t.Fatalf("Inspect output: %v", err)
+	}
+	if info.Year != 2003 || info.Track != 5 || info.Disc != 1 || info.Label != "Lantis" {
+		t.Errorf("release = year %d track %d disc %d label %q, want the song call's values",
+			info.Year, info.Track, info.Disc, info.Label)
+	}
+	if info.AlbumID != 18905 {
+		t.Errorf("album id = %d, want the id the song call named (so the next pass is cheap)", info.AlbumID)
+	}
+	if info.MusicID != 2008994719 {
+		t.Errorf("music id = %d, want the container's", info.MusicID)
 	}
 }

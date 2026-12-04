@@ -139,6 +139,17 @@ type Client struct {
 	// A signed-in client is allowed far more searches than an anonymous one,
 	// and the search endpoint is what refuses first.
 	cookie string
+
+	// albums is the in-memory album store; see album.go. It is deliberately
+	// not part of the on-disk cache the lyrics use: an album entry is a few
+	// hundred bytes of data that barely changes, so persisting it would add a
+	// format to version and buy nothing.
+	albums albumCache
+
+	// songs is the in-memory per-song store behind Song; see song.go. Same
+	// reasoning: an entry is small, a batch asks about each track once, and
+	// what it learns ends up in the file's own tags.
+	songs songCache
 }
 
 // SetCookie sets the login cookie sent with every request, or clears it.

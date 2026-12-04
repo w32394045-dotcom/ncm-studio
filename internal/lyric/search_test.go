@@ -2,10 +2,13 @@ package lyric
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -150,6 +153,88 @@ func TestSearchParsesCandidates(t *testing.T) {
 	// The keyword has to reach the endpoint as the caller wrote it.
 	if q := stub.lastQuery(); !strings.Contains(q, "type=1") || !strings.Contains(q, "s=") {
 		t.Errorf("query = %q", q)
+	}
+}
+
+// TestSearchParsesAlbumIDAndYear pins the second source of a release year: the
+// search answer already names the album and its publish time, so a caller that
+// only wants a year does not have to spend an album request. The bogus date is
+// there because the catalogue reports those too, and a year no release could
+// have must not escape.
+func TestSearchParsesAlbumIDAndYear(t *testing.T) {
+	const body = `{"code":200,"result":{"songs":[
+	  {"id":1,"name":"dated","album":{"id":18905,"name":"叶惠美","publishTime":1059580800000}},
+	  {"id":2,"name":"undated","album":{"id":10,"name":"no date"}},
+	  {"id":3,"name":"bogus","album":{"id":11,"name":"future","publishTime":4102444800000}}]}}`
+	stub := &searchStub{body: body}
+	c := searchClient(t, stub)
+
+	cands, err := c.Search(context.Background(), "keyword", 10)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(cands) != 3 {
+		t.Fatalf("got %d candidates, want 3", len(cands))
+	}
+	if cands[0].AlbumID != 18905 || cands[0].Year != 2003 {
+		t.Errorf("dated candidate album = %d/%d, want 18905/2003", cands[0].AlbumID, cands[0].Year)
+	}
+	if cands[1].AlbumID != 10 || cands[1].Year != 0 {
+		t.Errorf("undated candidate album = %d/%d, want 10/0", cands[1].AlbumID, cands[1].Year)
+	}
+	if cands[2].AlbumID != 11 || cands[2].Year != 0 {
+		t.Errorf("bogus-date candidate album = %d/%d, want 11/0", cands[2].AlbumID, cands[2].Year)
+	}
+}
+
+// TestSearchCacheWrittenBeforeTheAlbumFieldsIsNotTrusted: a keyword cached by an
+// older build records no album id or year, so serving it would switch the new
+// fields off for exactly the keywords already searched — for as long as the
+// entry lives. Such an entry is re-asked once, and the fresh answer is trusted
+// from then on.
+func TestSearchCacheWrittenBeforeTheAlbumFieldsIsNotTrusted(t *testing.T) {
+	stub := &searchStub{body: searchBody}
+	c := searchClient(t, stub)
+	ctx := context.Background()
+
+	path := c.searchCachePath("older keyword")
+	if path == "" {
+		t.Fatal("no cache path")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Written without a version, which is exactly what an entry from before
+	// the album fields looked like.
+	old, err := json.Marshal(searchCacheEntry{
+		Keyword: "older keyword",
+		At:      time.Now(),
+		Songs:   []Candidate{{MusicID: 5, Name: "stale"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cands, err := c.Search(ctx, "older keyword", 10)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if got := stub.calls(); got != 1 {
+		t.Fatalf("an entry without album fields made %d requests, want 1 (it must be re-asked)", got)
+	}
+	if len(cands) != 2 || cands[0].MusicID != 2008993850 {
+		t.Errorf("candidates = %+v, want the fresh list", cands)
+	}
+
+	// The fresh answer carries the version, so the next pass is free again.
+	if _, err := c.Search(ctx, "older keyword", 10); err != nil {
+		t.Fatalf("cached Search: %v", err)
+	}
+	if got := stub.calls(); got != 1 {
+		t.Errorf("the refreshed entry was not stored: %d requests", got)
 	}
 }
 

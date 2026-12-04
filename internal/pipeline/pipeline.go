@@ -199,6 +199,13 @@ func Process(ctx context.Context, srcPath string, opts Options, report func(Prog
 		tags.LyricsRomanization = res.Lyrics.Romanization
 	}
 
+	// The release's own description — year, track, disc and label — is fetched
+	// before the write because the tag section is written in one pass. It is not
+	// a lyric, so the lyric mode does not govern it: the user asked for these
+	// fields as conversion output, and the only thing that can rule them out is
+	// there being no client at all.
+	fillReleaseTags(ctx, opts.Client, tags)
+
 	if err := os.MkdirAll(opts.OutputDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create output directory: %w", err)
 	}
@@ -349,6 +356,12 @@ func searchAndFill(ctx context.Context, client *lyric.Client, tags *tag.Tags, pk
 	}
 
 	tags.MusicID = d.Best.MusicID
+	// The album id is not one of the tags this fills — it is the key the album
+	// lookup below needs, and the search result is where the key is when the
+	// container did not name a release. The container's own id always wins.
+	if tags.AlbumID == 0 {
+		tags.AlbumID = d.Best.AlbumID
+	}
 	if tags.Title == "" {
 		tags.Title = d.Best.Name
 	}
@@ -366,6 +379,68 @@ func searchAndFill(ctx context.Context, client *lyric.Client, tags *tag.Tags, pk
 		warnings = append(warnings, "no song id; two releases of this recording scored the same, so the first search result was used")
 	}
 	return d.Best.MusicID, warnings, false
+}
+
+// fillReleaseTags fills the release's own description — the year it came out,
+// this track's position, the disc it is on and the label that put it out — from
+// the album the track sits on.
+//
+// The album id is known either from the container's metadata or from the name
+// search that stood in for it. A container that names neither is answered by the
+// per-song call instead: it turns the track's own id into the release id, which
+// is then written into the file, so the next pass can use the album call. One
+// album request covers a whole folder, because the client caches the answer for
+// its life and a folder is usually one album. Each value is filled only where
+// the tag is still empty: the container's own metadata always wins.
+//
+// A lookup that fails must not fail the conversion and must not even add a
+// warning. These fields are optional, the decoded audio is what the user asked
+// for, and a conversion has to work with no network at all.
+func fillReleaseTags(ctx context.Context, client *lyric.Client, tags *tag.Tags) {
+	if client == nil {
+		return
+	}
+	if tags.AlbumID == 0 && tags.MusicID > 0 {
+		if s, err := client.Song(ctx, tags.MusicID); err == nil && s != nil {
+			tags.AlbumID = s.AlbumID
+			if tags.Year == 0 {
+				tags.Year = s.Year
+			}
+			if strings.TrimSpace(tags.Label) == "" {
+				tags.Label = s.Label
+			}
+			if tags.Track == 0 {
+				tags.Track = s.Track
+			}
+			if tags.Disc == 0 {
+				tags.Disc = s.Disc
+			}
+		}
+	}
+	if tags.AlbumID == 0 {
+		return
+	}
+	album, err := client.Album(ctx, tags.AlbumID)
+	if err != nil || album == nil {
+		return
+	}
+	if tags.Year == 0 {
+		tags.Year = album.Year
+	}
+	if strings.TrimSpace(tags.Label) == "" {
+		tags.Label = album.Label
+	}
+	// The track list answers for every song on the album at once, so the
+	// position is looked up by this file's own song id. A file whose id is not
+	// on the album — a compilation entry, say — keeps whatever it had.
+	if t, ok := album.Tracks[tags.MusicID]; ok {
+		if tags.Track == 0 {
+			tags.Track = t.No
+		}
+		if tags.Disc == 0 {
+			tags.Disc = t.Disc
+		}
+	}
 }
 
 // resolveOutput picks the destination file name, preferring the track's own

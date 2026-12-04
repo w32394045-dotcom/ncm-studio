@@ -19,6 +19,18 @@ type Tags struct {
 	Album       string
 	AlbumArtist string
 
+	// The release's own description: the year it came out, this track's
+	// position, the disc it is on, and the label that put it out. They come
+	// from the album rather than from the recording, and each is skipped when
+	// it is unknown, so a file decrypted without the catalogue lookup simply
+	// does not carry the key. Out-of-range values count as unknown too, which
+	// is what lets a caller pass the catalogue's raw answer without
+	// pre-checking it.
+	Year  int
+	Track int
+	Disc  int
+	Label string
+
 	// Lyrics is the timeline written to the primary lyrics field, with the
 	// translation already interleaved so any player renders it bilingually.
 	Lyrics string

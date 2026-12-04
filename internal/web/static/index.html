@@ -1270,6 +1270,10 @@ dialog.dlg-wide[open]{
           <svg class="icon icon-sm" aria-hidden="true"><use href="#i-search"/></svg>
           <span data-i18n="source.scan"></span>
         </button>
+        <!-- The catalogue's refusals are windows of minutes, not verdicts on
+             the files: this is what lets a batch that was cut short pick
+             itself up again without the folder being selected by hand. -->
+        <label class="check"><input type="checkbox" id="lyricAutoRetry" checked><span data-i18n="lyrics.autoRetry"></span></label>
       </div>
 
       <div class="listhead">
@@ -1343,6 +1347,10 @@ dialog.dlg-wide[open]{
         <label class="check"><input type="checkbox" id="creditFieldTitle" checked disabled><span data-i18n="credit.fieldTitle"></span></label>
         <label class="check"><input type="checkbox" id="creditFieldArtist" checked disabled><span data-i18n="credit.fieldArtist"></span></label>
         <label class="check"><input type="checkbox" id="creditFieldAlbum" checked disabled><span data-i18n="credit.fieldAlbum"></span></label>
+        <label class="check"><input type="checkbox" id="creditFieldYear" checked disabled><span data-i18n="credit.fieldYear"></span></label>
+        <label class="check"><input type="checkbox" id="creditFieldTrack" checked disabled><span data-i18n="credit.fieldTrack"></span></label>
+        <label class="check"><input type="checkbox" id="creditFieldDisc" checked disabled><span data-i18n="credit.fieldDisc"></span></label>
+        <label class="check"><input type="checkbox" id="creditFieldLabel" checked disabled><span data-i18n="credit.fieldLabel"></span></label>
         <span class="spacer"></span>
         <label class="check"><input type="checkbox" id="creditAutoRetry" checked><span data-i18n="credit.autoRetry"></span></label>
       </div>
@@ -4242,7 +4250,21 @@ const L = {
   running: false,
   batch: { total: 0, done: 0 },
   loaded: false,
+  // The rate-limit retry: a timer, the files it is waiting for, and how many
+  // times it has tried. The conversion page has kept this shape since its
+  // batch first had a reason to ask a second time; see scheduleLyricRetry.
+  retryTimer: 0,
+  retryTick: 0,
+  retryEnds: 0,
+  retryRound: 0,
+  retryPaths: [],
 };
+
+// LYRIC_RETRY_LIMIT bounds the automatic retries: the refusal usually lifts
+// after one or two minutes, and a wall that never lifts should stop asking
+// rather than keep a timer alive for the life of the page.
+const LYRIC_RETRY_LIMIT = 6;
+const LYRIC_RETRY_WAIT = 90; // seconds
 
 // The reasons are constants in the matcher, so they can name a translation.
 // Anything unrecognised is shown as it arrived: a reason this page has not
@@ -4759,7 +4781,10 @@ function updateLyricBar() {
   const bar = $("lyricBar");
   if (!L.running) {
     $("lyricCount").textContent = t("source.selected", { n: L.selected.size });
-    $("lyricStage").textContent = lyricCostText();
+    // A pending retry owns the stage: it is the thing that is happening now,
+    // and repainting the cost line over its countdown would make the wait
+    // disappear on the next tick of a checkbox.
+    if (!L.retryTimer) $("lyricStage").textContent = lyricCostText();
     bar.hidden = true;
     return;
   }
@@ -4776,19 +4801,69 @@ function updateLyricBar() {
     : t("run.running");
 }
 
-async function startLyrics() {
-  const paths = Array.from(L.selected);
-  if (!paths.length) { toast(t("run.nothingSelected"), "err"); return; }
+// startLyrics asks for a batch. `paths` is what the automatic retry passes — the
+// files the catalogue refused — while a click passes nothing and means whatever
+// is ticked. The modes come from the same per-file overrides either way: a file
+// given its own landing has to keep it when it is retried, or the retry would
+// quietly write to a different place than the run it is finishing.
+async function startLyrics(paths) {
+  cancelLyricRetry();
+  const auto = Array.isArray(paths);
+  if (!auto) L.retryRound = 0;
+  const list = auto ? paths : Array.from(L.selected);
+  if (!list.length) { toast(t("run.nothingSelected"), "err"); return; }
   const modes = {};
-  for (const p of paths) if (L.modes.has(p)) modes[p] = L.modes.get(p);
+  for (const p of list) if (L.modes.has(p)) modes[p] = L.modes.get(p);
   $("lyricStart").disabled = true;
   try {
-    const r = await post("/api/lyrics/start", { paths: paths, modes: modes });
+    const r = await post("/api/lyrics/start", { paths: list, modes: modes });
     toast(t("lyrics.started", { n: r.queued }));
   } catch (err) {
     toast(t("run.startFailed", { msg: err.message }), "err");
     $("lyricStart").disabled = false;
   }
+}
+
+// scheduleLyricRetry is the answer to a rate limit: the refusal is a window of
+// minutes, so the page waits it out and asks again, for the files that were
+// refused and nothing else. The catalogue has already answered for the rest of
+// the folder, so a retry of everything would spend the next window re-asking
+// questions whose answers are cached. Bounded by LYRIC_RETRY_LIMIT, because a
+// wall that never lifts must not keep a timer alive for the life of the page.
+function scheduleLyricRetry(paths) {
+  cancelLyricRetry();
+  if (L.retryRound >= LYRIC_RETRY_LIMIT) {
+    L.retryRound = 0;
+    toast(t("run.retryGaveUp"), "err");
+    return;
+  }
+  L.retryRound++;
+  L.retryPaths = paths;
+  L.retryEnds = Date.now() + LYRIC_RETRY_WAIT * 1000;
+  toast(t("run.retryScheduled", { n: paths.length, sec: LYRIC_RETRY_WAIT, round: L.retryRound }), "warn");
+  L.retryTick = setInterval(paintLyricRetry, 1000);
+  paintLyricRetry();
+  L.retryTimer = setTimeout(() => {
+    const again = L.retryPaths;
+    cancelLyricRetry();
+    startLyrics(again);
+  }, LYRIC_RETRY_WAIT * 1000);
+}
+
+function paintLyricRetry() {
+  const left = Math.max(0, Math.round((L.retryEnds - Date.now()) / 1000));
+  $("lyricStage").textContent = t("run.retryCountdown", { sec: left });
+  $("lyricBar").hidden = true;
+}
+
+function cancelLyricRetry() {
+  clearTimeout(L.retryTimer);
+  clearInterval(L.retryTick);
+  L.retryTimer = 0;
+  L.retryTick = 0;
+  L.retryEnds = 0;
+  L.retryPaths = [];
+  if (!L.running) $("lyricStage").textContent = "";
 }
 
 function syncLyricChecks() {
@@ -4833,6 +4908,23 @@ async function finishLyrics() {
     let msg = t("lyrics.result", { ok: ok, fail: fail });
     if (review) msg += " · " + t("lyrics.resultReview", { n: review });
     toast(msg, fail ? "err" : (review ? "warn" : "ok"));
+  }
+  // The catalogue refusing a search is not the file being wrong: the batch was
+  // cut short, and the rows it could not reach are worth another run once the
+  // window lifts. With the box ticked the page waits the window out on its own;
+  // without it the toast says what was refused, so the choice is visible.
+  const refused = [];
+  L.jobs.forEach((it) => {
+    if (it.searchLimited) refused.push(it.path);
+  });
+  if (refused.length) {
+    if ($("lyricAutoRetry").checked) scheduleLyricRetry(refused);
+    else {
+      L.retryRound = 0;
+      toast(t("run.rateLimitedToast", { n: refused.length }), "warn");
+    }
+  } else {
+    L.retryRound = 0;
   }
   L.rows.forEach((li, p) => patchLyricRow(p));
   updateLyricSummary();
@@ -4898,7 +4990,7 @@ const CREDIT_RETRY_LIMIT = 6;
 const CREDIT_RETRY_WAIT = 90; // seconds
 
 // The names the server expects, in the order the checkboxes appear.
-const CREDIT_FIELDS = ["id", "title", "artist", "album"];
+const CREDIT_FIELDS = ["id", "title", "artist", "album", "year", "track", "disc", "label"];
 
 function creditFieldBox(f) {
   // The id box is spelled the way the page reads it, not the way the field name
@@ -4912,6 +5004,10 @@ function creditFieldLabel(f) {
     case "id": return "ID";
     case "title": return t("credit.fieldTitle");
     case "artist": return t("credit.fieldArtist");
+    case "year": return t("credit.fieldYear");
+    case "track": return t("credit.fieldTrack");
+    case "disc": return t("credit.fieldDisc");
+    case "label": return t("credit.fieldLabel");
     default: return t("credit.fieldAlbum");
   }
 }
@@ -4932,6 +5028,17 @@ function creditMissing(e) {
   if (!e || !String(e.title || "").trim()) out.push("title");
   if (!e || !(e.artists || []).length) out.push("artist");
   if (!e || !String(e.album || "").trim()) out.push("album");
+  // Numbers are zero for "not known", exactly as the wire omits them, so a
+  // missing one is a zero rather than an absent key.
+  if (!e || !e.year) out.push("year");
+  if (!e || !e.track) out.push("track");
+  if (!e || !e.disc) out.push("disc");
+  // The label is deliberately not counted here. Plenty of releases have none —
+  // an upload, an indie single — and a row that is held open by a field the
+  // catalogue cannot supply would stay "missing" after every batch, stay
+  // ticked, and keep being picked by "仅选需要补的" for work that can never
+  // finish. It is still shown when the file carries one, and ticking that box
+  // still writes it when the album does name a label.
   return out;
 }
 
@@ -5087,6 +5194,13 @@ function patchCreditRow(path) {
     if (job.creditArtists && job.creditArtists.length) e.artists = job.creditArtists;
     if (job.creditAlbum) e.album = job.creditAlbum;
     if (job.musicId) e.musicId = job.musicId;
+    // The four catalogue facts the batch may have written beside the identity:
+    // a zero or an empty string is the wire's "not known", not a value to adopt,
+    // so the row keeps saying the field is missing instead of showing a 0.
+    if (job.creditYear) e.year = job.creditYear;
+    if (job.creditTrack) e.track = job.creditTrack;
+    if (job.creditDisc) e.disc = job.creditDisc;
+    if (job.creditLabel) e.label = job.creditLabel;
   }
   const missing = creditMissing(e);
 
@@ -6965,6 +7079,10 @@ function refreshCoverRowUI(path) {
 }
 
 async function stopLyrics() {
+  // Stopping the batch stops the plan to run it again: a retry the user has
+  // just cancelled must not fire by itself a minute later.
+  cancelLyricRetry();
+  L.retryRound = 0;
   $("lyricStop").disabled = true;
   try {
     await post("/api/lyrics/cancel", {});
@@ -7047,7 +7165,7 @@ $("lyricSelMissing").addEventListener("click", () => {
   L.items.forEach((e) => { if (e.writable && !e.hasLyrics) L.selected.add(e.path); });
   syncLyricChecks();
 });
-$("lyricStart").addEventListener("click", startLyrics);
+$("lyricStart").addEventListener("click", () => startLyrics());
 $("lyricStop").addEventListener("click", stopLyrics);
 
 $("coverScanBtn").addEventListener("click", scanCovers);

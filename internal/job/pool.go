@@ -74,10 +74,12 @@ type Item struct {
 	// the mode whose number happens to be the default. See store.ExistingMode.
 	ExistingMode *int `json:"existingMode,omitempty"`
 
-	// Fields limits what a credit-only batch may write: "id", "title", "artist"
-	// and "album", the parts of a track's identity the page offers separately.
-	// Empty means all of them. It is what the "fill in the missing tags" page
-	// sends when the user ticked one box instead of all four.
+	// Fields limits what a credit-only batch may write — "id", "title",
+	// "artist", "album", "year", "track", "disc" and "label", the fields the
+	// "fill in the missing tags" page offers separately. Empty means all of
+	// them. It is what that page sends when the user ticked one box instead of
+	// every box, and the writer must not exceed it: a file whose only gap is
+	// its album must not have its id rewritten to say so.
 	Fields []string `json:"fields,omitempty"`
 
 	State  State  `json:"state"`
@@ -116,9 +118,19 @@ type Item struct {
 	// this file. They are carried on the event so the row can show the new
 	// identity the moment it is written, instead of keeping the scan's copy
 	// (which said the file was missing them) until the next scan.
+	//
+	// CreditYear, CreditTrack, CreditDisc and CreditLabel are the other half of
+	// what such a batch writes: the release's own description, taken from the
+	// album the confirmed match sits on. They travel the same way for the same
+	// reason — the row's chip and its "missing" text must speak for the file,
+	// not for the scan that predates the write.
 	CreditTitle   string   `json:"creditTitle,omitempty"`
 	CreditArtists []string `json:"creditArtists,omitempty"`
 	CreditAlbum   string   `json:"creditAlbum,omitempty"`
+	CreditYear    int      `json:"creditYear,omitempty"`
+	CreditTrack   int      `json:"creditTrack,omitempty"`
+	CreditDisc    int      `json:"creditDisc,omitempty"`
+	CreditLabel   string   `json:"creditLabel,omitempty"`
 
 	// SearchLimited says the catalogue refused to search for this file because
 	// it had been asked too often. The file itself is fine — the conversion or
@@ -146,10 +158,15 @@ type Result struct {
 	MusicID    int64
 	Reason     string
 	Candidates []Match
-	// CreditTitle/Artists/Album are the identity a tag batch wrote; see Item.
+	// CreditTitle/Artists/Album are the identity a tag batch wrote, and
+	// CreditYear/Track/Disc/Label the release it wrote along with it; see Item.
 	CreditTitle   string
 	CreditArtists []string
 	CreditAlbum   string
+	CreditYear    int
+	CreditTrack   int
+	CreditDisc    int
+	CreditLabel   string
 	// SearchLimited reports that the catalogue refused to search; see Item.
 	SearchLimited bool
 }
@@ -302,6 +319,7 @@ func (p *Pool) Start(items []*Item) {
 		it.Done, it.Total, it.Error, it.Stage = 0, 0, "", ""
 		it.Output, it.LRC, it.Lyrics, it.Warn = "", "", "", ""
 		it.CreditTitle, it.CreditArtists, it.CreditAlbum, it.SearchLimited = "", nil, "", false
+		it.CreditYear, it.CreditTrack, it.CreditDisc, it.CreditLabel = 0, 0, 0, ""
 		it.Tags = false
 		it.Removed, it.Cached = false, false
 		// The per-run answers are cleared; the per-file inputs — Path, Name,
@@ -476,6 +494,10 @@ func (p *Pool) worker(ctx context.Context, queue <-chan *Item) {
 				i.CreditTitle = res.CreditTitle
 				i.CreditArtists = res.CreditArtists
 				i.CreditAlbum = res.CreditAlbum
+				i.CreditYear = res.CreditYear
+				i.CreditTrack = res.CreditTrack
+				i.CreditDisc = res.CreditDisc
+				i.CreditLabel = res.CreditLabel
 				i.SearchLimited = res.SearchLimited
 				if len(res.Warnings) > 0 {
 					i.Warn = res.Warnings[0]

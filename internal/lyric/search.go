@@ -104,6 +104,12 @@ type Candidate struct {
 	Artists    []string `json:"artists,omitempty"`
 	Album      string   `json:"album,omitempty"`
 	DurationMS int64    `json:"durationMs,omitempty"`
+	// AlbumID and Year name the album the catalogue places this recording on.
+	// They save an album request when a release year is all the caller needs,
+	// and AlbumID is what such a request would take. Either is zero when the
+	// catalogue supplied no plausible value.
+	AlbumID int64 `json:"albumId,omitempty"`
+	Year    int   `json:"year,omitempty"`
 }
 
 // Duration is the track length the search reported, or zero when it did not.
@@ -138,7 +144,9 @@ type searchList struct {
 			Name string `json:"name"`
 		} `json:"artists"`
 		Album struct {
-			Name string `json:"name"`
+			ID          int64  `json:"id"`
+			Name        string `json:"name"`
+			PublishTime int64  `json:"publishTime"`
 		} `json:"album"`
 		Duration int64 `json:"duration"`
 	} `json:"songs"`
@@ -420,6 +428,8 @@ func (c *Client) searchAt(ctx context.Context, endpoint string, q url.Values) ([
 			MusicID:    s.ID,
 			Name:       strings.TrimSpace(s.Name),
 			Album:      strings.TrimSpace(s.Album.Name),
+			AlbumID:    s.Album.ID,
+			Year:       releaseYear(s.Album.PublishTime),
 			DurationMS: s.Duration,
 		}
 		for _, a := range s.Artists {
@@ -439,10 +449,19 @@ func truncate(cands []Candidate, limit int) []Candidate {
 	return cands
 }
 
+// searchCacheVersion is the format of one stored keyword's answer. It is bumped
+// when Candidate grows something the stored list cannot answer for: a list
+// written before the album id and year were read would keep serving zeros for
+// every keyword searched before the upgrade, which would silently leave those
+// files without a year until the entry expired. Re-asking once is the cheaper
+// mistake.
+const searchCacheVersion = 2
+
 // searchCacheEntry is one keyword's results. An empty Songs slice is cached
 // too — "this keyword finds nothing" is an answer, and re-asking costs a
 // request from a budget that is deliberately small.
 type searchCacheEntry struct {
+	Version int         `json:"version,omitempty"`
 	Keyword string      `json:"keyword"`
 	At      time.Time   `json:"at"`
 	Songs   []Candidate `json:"songs"`
@@ -477,6 +496,9 @@ func (c *Client) loadSearchCache(keyword string) ([]Candidate, bool) {
 	if err := json.Unmarshal(data, &e); err != nil {
 		return nil, false
 	}
+	if e.Version < searchCacheVersion {
+		return nil, false
+	}
 	if time.Since(e.At) > searchCacheTTL {
 		return nil, false
 	}
@@ -492,6 +514,7 @@ func (c *Client) saveSearchCache(keyword string, cands []Candidate) {
 		return
 	}
 	data, err := json.Marshal(searchCacheEntry{
+		Version: searchCacheVersion,
 		Keyword: keyword,
 		At:      time.Now(),
 		Songs:   cands,
