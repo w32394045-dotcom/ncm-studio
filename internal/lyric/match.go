@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Query is what a file claims to be, from its tags where it has them and from
@@ -118,21 +119,62 @@ func GroupKey(q Query) string {
 // first.
 //
 // It is narrower than Queries on purpose. A group search happens once for every
-// recording of a song rather than once per file, so only the two forms that
-// carry their weight are offered: the lead artist with the title, and the title
-// alone for a file whose artist tag is wrong.
+// recording of a song rather than once per file, so only the forms that carry
+// their weight are offered: the lead artist with the title, and the title alone
+// for a file whose artist tag is wrong.
+//
+// The last form is the tail of a long title — see titleTail — and it is only
+// ever reached when the earlier ones found nothing, which is the case it was
+// added for: a classical movement whose title packs the whole work into one
+// string.
 func (q Query) GroupQueries() []string {
 	title := strings.TrimSpace(q.Stem().Title)
 	if title == "" {
 		return nil
 	}
-	out := make([]string, 0, 2)
+	out := make([]string, 0, 4)
 	if len(q.Artists) > 0 {
 		if lead := strings.TrimSpace(q.Artists[0]); lead != "" {
 			out = append(out, lead+" "+title)
 		}
 	}
-	return append(out, title)
+	out = append(out, title)
+	if tail := titleTail(title); tail != "" && tail != title {
+		if len(q.Artists) > 0 {
+			if lead := strings.TrimSpace(q.Artists[0]); lead != "" {
+				out = append(out, lead+" "+tail)
+			}
+		}
+		out = append(out, tail)
+	}
+	return out
+}
+
+// titleTail returns the last sentence of a long title, the part that names the
+// movement rather than the work:
+//
+//	"The Four Seasons, Violin Concerto in E Major, Op. 8 No. 1, RV 269
+//	 SpringII. Largo e pianissimo sempre" -> "Largo e pianissimo sempre"
+//
+// Classical and soundtrack titles carry the whole work, and the catalogue's
+// index does not answer such a string. Measured on this device: a 110-character
+// movement title returned no candidate that shared a title with it, while its
+// last sentence found the movement on the first page of results. The tail is
+// offered last, so it costs a request only for a file the earlier forms could
+// not answer at all — a batch of songs never pays for it.
+//
+// A tail shorter than a few characters names nothing ("I. Allegro"), and a title
+// with no sentence break has no tail; both return "" and are skipped.
+func titleTail(title string) string {
+	i := strings.LastIndex(title, ". ")
+	if i < 0 {
+		return ""
+	}
+	tail := strings.Trim(strings.TrimSpace(title[i+2:]), " .:;,-–—")
+	if utf8.RuneCountInString(tail) < 8 {
+		return ""
+	}
+	return tail
 }
 
 // Scored is a candidate together with the verdict for one file.

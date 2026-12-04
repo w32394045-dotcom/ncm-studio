@@ -825,8 +825,19 @@ func TestDifferentSongsKeepDifferentPools(t *testing.T) {
 	run(t, h, &job.Item{ID: "b", Path: b, Name: otherName})
 
 	got := h.cat.searches()
-	if len(got) != 2 {
-		t.Fatalf("two different songs made %d searches (%q), want 2", len(got), got)
+	// The two songs ask different questions. The second one's answer is the
+	// first song's tracks — the fake catalogue returns the same list for every
+	// keyword — and nothing in it shares its title, so the pool keeps looking
+	// instead of stopping on "something came back": that is the rule this test
+	// now records, and why a song the catalogue does not have costs both of its
+	// forms rather than one.
+	want := []string{
+		"高野麻里佳 ひめごと*クライシスターズ",
+		"Someone Else A Totally Different Song",
+		"A Totally Different Song",
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+		t.Fatalf("searches = %q, want %q", got, want)
 	}
 	if got[0] == got[1] {
 		t.Errorf("both songs searched for %q", got[0])

@@ -384,6 +384,20 @@ func (s *Server) handleLyricsNone(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "%v", err)
 		return
 	}
+	// The decision is recorded in two places, and the page needs both. The mark
+	// is what a scan reads — the file is answered, leave it out of the next
+	// batch. The pool item is what the row shows, and it survives a reload: a
+	// batch that parked this file for review would otherwise put "待确认" back on
+	// the row the moment the page was reloaded, which is exactly what an
+	// answered file must not do.
+	abs, _ := filepath.Abs(req.Path)
+	s.lyrics.Mutate(abs, func(it *job.Item) {
+		it.State = job.Done
+		it.Lyrics = "none"
+		it.Tags = false
+		it.Reason = "this track has no lyrics"
+		it.Candidates = nil
+	})
 	writeJSON(w, http.StatusOK, map[string]bool{"marked": true})
 }
 

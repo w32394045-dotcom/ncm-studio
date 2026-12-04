@@ -383,6 +383,39 @@ func TestGroupQueriesAskForTheSongNotTheRecording(t *testing.T) {
 	}
 }
 
+// TestGroupQueriesEndWithTheMovementName covers the classical title that is a
+// whole work in one string. It was measured on this device: a 110-character
+// movement title returned no candidate at all, while its last sentence found the
+// movement. The tail is the last form, so ordinary songs never pay for it.
+func TestGroupQueriesEndWithTheMovementName(t *testing.T) {
+	const long = "The Four Seasons, Violin Concerto in E Major, Op. 8 No. 1, RV 269 SpringII. Largo e pianissimo sempre"
+	q := Query{Artists: []string{"Anne-Sophie Mutter", "Herbert von Karajan"}, Title: long}
+	got := q.GroupQueries()
+	want := []string{
+		"Anne-Sophie Mutter " + long,
+		long,
+		"Anne-Sophie Mutter Largo e pianissimo sempre",
+		"Largo e pianissimo sempre",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("GroupQueries() = %q, want %q", got, want)
+	}
+}
+
+func TestTitleTailNamesOnlyAMeaningfulMovement(t *testing.T) {
+	cases := map[string]string{
+		"The Four Seasons, Op. 8 No. 1 SpringII. Largo e pianissimo sempre": "Largo e pianissimo sempre",
+		"A. B. C. Allegro":           "", // seven runes: too short to search for
+		"No sentence break here":     "",
+		"Trailing. Largo e sempre :": "Largo e sempre",
+	}
+	for title, want := range cases {
+		if got := titleTail(title); got != want {
+			t.Errorf("titleTail(%q) = %q, want %q", title, got, want)
+		}
+	}
+}
+
 // TestDecideAcceptsTheBackingTrackItself covers the parenthesised backing
 // tracks in the real library: the catalogue keeps the instrumental as its own
 // entry and the search returns it first, so refusing every file that looks like

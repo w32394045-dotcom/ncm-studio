@@ -474,3 +474,52 @@ func waitIdle(t *testing.T, p *job.Pool) {
 		t.Fatal("the batch never finished")
 	}
 }
+
+// TestMarkingNoLyricsSettlesTheRow is the bug a review row showed: the answer
+// was recorded only in the mark file, while the pool item kept saying "review".
+// The page adopts the pool's last batch on load, so after a reload the row that
+// had just been answered said 待确认 again — forever, because nothing would ever
+// change that item. The answer has to reach the item as well.
+func TestMarkingNoLyricsSettlesTheRow(t *testing.T) {
+	s := newLyricsServer(t, store.LyricsEmbed)
+	path := s.track(t, testSongName, &tag.Tags{Title: testTitle, Artists: []string{"高野麻里佳"}})
+
+	if code, body := s.post(t, "/api/lyrics/start", map[string]any{"paths": []string{path}}); code != http.StatusOK {
+		t.Fatalf("start -> %d: %s", code, body)
+	}
+	waitIdle(t, s.pool)
+	// The row this test is about is one the batch could not settle. The fixture
+	// catalogue matches every file it is given, so the review state is put on
+	// the item directly — the one thing being tested is what happens next.
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.pool.Mutate(abs, func(it *job.Item) {
+		it.State = job.Review
+		it.Reason = "no search result looked like this file"
+		it.Candidates = nil
+	})
+
+	if code, body := s.post(t, "/api/lyrics/none", map[string]string{"path": path}); code != http.StatusOK {
+		t.Fatalf("none -> %d: %s", code, body)
+	}
+
+	var state poolState
+	if err := json.Unmarshal(s.get(t, "/api/lyrics/state"), &state); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Items) != 1 {
+		t.Fatalf("state has %d items, want 1", len(state.Items))
+	}
+	it := state.Items[0]
+	if it.State != job.Done || it.Lyrics != "none" {
+		t.Errorf("after answering: state=%q lyrics=%q reason=%q, want done/none", it.State, it.Lyrics, it.Reason)
+	}
+	if len(it.Candidates) != 0 {
+		t.Errorf("an answered row still offers %d candidate(s)", len(it.Candidates))
+	}
+	if !s.store.NoLyricsMarked(path) {
+		t.Error("the mark itself was not recorded")
+	}
+}

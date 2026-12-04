@@ -235,7 +235,14 @@ func SearchPool(ctx context.Context, client *Client, q Query) ([]Candidate, erro
 				all = append(all, c)
 			}
 		}
-		if len(all) > 0 {
+		// A result set is only an answer if one of its entries shares a title
+		// with the file; the endpoint matches loosely and happily returns a
+		// page of unrelated tracks for a long string. Stopping on "something
+		// came back" is what left a 110-character movement title with no
+		// candidate at all, while its own last sentence — the next form — found
+		// the movement on the first page. For an ordinary song the first form
+		// does share a title, so nothing extra is asked.
+		if len(all) > 0 && sharesTitle(q.Title, all) {
 			break
 		}
 	}
@@ -243,6 +250,18 @@ func SearchPool(ctx context.Context, client *Client, q Query) ([]Candidate, erro
 		return nil, lastErr
 	}
 	return all, nil
+}
+
+// sharesTitle reports whether any candidate names the same song as the query.
+// It is the same comparison Decide applies, asked early so that a page of
+// unrelated results does not end the search.
+func sharesTitle(title string, cands []Candidate) bool {
+	for _, c := range cands {
+		if titleScore(title, c.Name) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // searchRemote asks the endpoint once.

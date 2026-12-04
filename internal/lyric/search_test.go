@@ -701,3 +701,43 @@ func TestSearchDoesNotFallBackOnARefusal(t *testing.T) {
 		t.Errorf("fallback endpoint asked %d times, want the refusal to stop it", got)
 	}
 }
+
+// TestSearchPoolKeepsLookingWhenNothingSharesATitle is the measured failure this
+// was changed for: the endpoint matches a long title loosely and answers with a
+// page of unrelated tracks, so "a result came back" is not "the song was found".
+// The pool now keeps trying the remaining forms until one shares a title — and
+// an ordinary song still stops after the first.
+func TestSearchPoolKeepsLookingWhenNothingSharesATitle(t *testing.T) {
+	const long = "The Four Seasons, Violin Concerto in E Major, Op. 8 No. 1, RV 269 SpringII. Largo e pianissimo sempre"
+	const unrelated = `{"code":200,"result":{"songs":[
+	 {"id":90,"name":"Something Else Entirely","artists":[{"name":"Anne-Sophie Mutter"}],"duration":900000}]}}`
+	const movement = `{"code":200,"result":{"songs":[
+	 {"id":2123731,"name":"The Four Seasons, Violin Concerto in E Major, Op. 8 No. 1, RV 269 \"Spring\":II. Largo e pianissimo sempre",
+	  "artists":[{"name":"Anne-Sophie Mutter"},{"name":"Herbert von Karajan"}],"duration":185946}]}}`
+	stub := &poolStub{replies: map[string]string{
+		"Anne-Sophie Mutter " + long: unrelated,
+		long:                         unrelated,
+		"Anne-Sophie Mutter Largo e pianissimo sempre": movement,
+	}}
+	c := poolClient(t, stub)
+
+	cands, err := SearchPool(context.Background(), c, Query{
+		Artists: []string{"Anne-Sophie Mutter", "Herbert von Karajan"},
+		Title:   long,
+	})
+	if err != nil {
+		t.Fatalf("SearchPool: %v", err)
+	}
+	found := false
+	for _, cand := range cands {
+		if cand.MusicID == 2123731 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("candidates = %+v, want the movement the tail form found", cands)
+	}
+	if got := stub.queries(); len(got) != 3 || got[2] != "Anne-Sophie Mutter Largo e pianissimo sempre" {
+		t.Errorf("asked %q, want the two long forms and then the movement name", got)
+	}
+}
