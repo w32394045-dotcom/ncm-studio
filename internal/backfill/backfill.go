@@ -178,11 +178,13 @@ func Processor(opts Options) job.Processor {
 				if pool := albumSearch(ctx, client, q); len(pool) > 0 {
 					d := lyric.Decide(q, pool, info.Duration, instrumentalFor(it, info))
 					ranked = rank(q, pool, info.Duration)
-					if d.Found && d.Tie {
+					if d.Found && d.Tie && !it.Fast {
 						// The recording is agreed on and the release is not:
 						// two editions scored the same, and the album in the
 						// file does not settle which one this library holds.
-						// Nothing is written; see the tie case below.
+						// Nothing is written; see the tie case below. The quick
+						// mode skips this stop and takes the first candidate —
+						// the one the row would have listed on top.
 						return job.Result{
 							State:      job.Review,
 							Reason:     tieReason,
@@ -192,14 +194,7 @@ func Processor(opts Options) job.Processor {
 					}
 					if d.Found && d.Auto {
 						musicID = d.Best.MusicID
-						credit = tag.Credit{
-							MusicID: musicID,
-							AlbumID: d.Best.AlbumID,
-							Title:   d.Best.Name,
-							Artists: d.Best.Artists,
-							Album:   d.Best.Album,
-							Year:    d.Best.Year,
-						}
+						credit = creditOf(d)
 					}
 				}
 			}
@@ -230,40 +225,41 @@ func Processor(opts Options) job.Processor {
 						Candidates: ranked,
 					}, nil
 				}
-				if d.Tie {
-					// Two releases of the same recording scored exactly alike.
-					// The catalogue's ordering used to decide between them,
-					// which is how one file of an album ended up on a different
-					// edition from the rest. The recording is not in doubt, so
-					// the row stops with the candidates rather than writing
-					// either one: the choice, and with it the id and the album,
-					// is the user's to make.
-					return job.Result{
-						State:      job.Review,
-						Reason:     tieReason,
-						MusicID:    d.Best.MusicID,
-						Candidates: ranked,
-					}, nil
-				}
-				if !d.Auto {
-					// Everything needed to answer is carried back on the item, so
-					// the user's decision costs no second search.
-					return job.Result{
-						State:      job.Review,
-						Reason:     d.Reason,
-						MusicID:    d.Best.MusicID,
-						Candidates: ranked,
-					}, nil
+				// A row the matcher will not settle on its own is parked for a
+				// person — unless this batch is in the page's quick mode, where
+				// the first candidate is the answer the user asked for. The row
+				// would have offered that candidate on top; quick mode writes it
+				// instead of asking. A row with nothing to offer still has
+				// nothing to write, and stops either way.
+				if !it.Fast || len(ranked) == 0 {
+					if d.Tie {
+						// Two releases of the same recording scored exactly
+						// alike. The catalogue's ordering used to decide between
+						// them, which is how one file of an album ended up on a
+						// different edition from the rest. The recording is not
+						// in doubt, so the row stops with the candidates rather
+						// than writing either one: the choice, and with it the id
+						// and the album, is the user's to make.
+						return job.Result{
+							State:      job.Review,
+							Reason:     tieReason,
+							MusicID:    d.Best.MusicID,
+							Candidates: ranked,
+						}, nil
+					}
+					if !d.Auto {
+						// Everything needed to answer is carried back on the
+						// item, so the user's decision costs no second search.
+						return job.Result{
+							State:      job.Review,
+							Reason:     d.Reason,
+							MusicID:    d.Best.MusicID,
+							Candidates: ranked,
+						}, nil
+					}
 				}
 				musicID = d.Best.MusicID
-				credit = tag.Credit{
-					MusicID: musicID,
-					AlbumID: d.Best.AlbumID,
-					Title:   d.Best.Name,
-					Artists: d.Best.Artists,
-					Album:   d.Best.Album,
-					Year:    d.Best.Year,
-				}
+				credit = creditOf(d)
 			}
 		}
 
@@ -331,7 +327,29 @@ func Processor(opts Options) job.Processor {
 // on more than one release. A tie is not a match to write: the recording is not
 // in doubt and the edition is, so the choice belongs to the user and the row
 // offers the candidates.
+//
+// The one exception is a batch started in the page's quick mode (Item.Fast): the
+// user has said, once, that a question they would have answered with the first
+// candidate is not worth stopping for. The row then writes that candidate and
+// says which release it took, instead of parking.
 const tieReason = "the recording is on more than one release"
+
+// creditOf turns a decided match into the credit a batch writes.
+//
+// Best is the highest-scoring candidate and rank() lists the same order, so "the
+// best match" and "the first candidate on the row" are one and the same — which
+// is what makes the quick mode's answer well defined: it writes the entry the
+// page would have put on top.
+func creditOf(d lyric.Decision) tag.Credit {
+	return tag.Credit{
+		MusicID: d.Best.MusicID,
+		AlbumID: d.Best.AlbumID,
+		Title:   d.Best.Name,
+		Artists: d.Best.Artists,
+		Album:   d.Best.Album,
+		Year:    d.Best.Year,
+	}
+}
 
 // rateLimitedReason is the item reason for a row the catalogue would not answer
 // for. The pages translate it; the string is what travels on the event.

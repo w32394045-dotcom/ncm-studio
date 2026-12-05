@@ -78,6 +78,14 @@ type Item struct {
 	// the mode whose number happens to be the default. See store.ExistingMode.
 	ExistingMode *int `json:"existingMode,omitempty"`
 
+	// Fast is the "fill in the tags" page's quick mode: a row the matcher could
+	// not settle is written from its first candidate instead of being parked for
+	// a person. It is off unless the page asked, because the ordinary rule of
+	// this program is that an unsure match is a question — the user who turns it
+	// on is trading that question for an answer they may have to correct. See
+	// the credit processor's quick mode.
+	Fast bool `json:"fast,omitempty"`
+
 	// Fields limits what a credit-only batch may write — "id", "title",
 	// "artist", "album", "year", "track", "disc" and "label", the fields the
 	// "fill in the missing tags" page offers separately. Empty means all of

@@ -144,6 +144,15 @@ node tools/check-static.cjs
   专辑 ID、年份、音轨、碟号、公司（歌名/歌手仍然只填空），因为那是人明确说的。
   `internal/backfill/choice.go`：`ApplyChoice`（一个候选）、`ApplyAlbum`（一张专辑 + 按歌名/
   时长找这首歌自己的轨道）、`Searcher.Suggest`（页面“换个关键词”）。
+- **「快速模式」是那条"不猜"规则的唯一例外，而且只属于补信息页。** 页面上那个勾选框
+  （`#creditFast`，状态记在浏览器 `localStorage` 里，不写进设置文件）给一批文件打上
+  `job.Item.Fast`；处理器里三个原本返回 `job.Review` + 候选的分支（两条搜索各自的 Tie、
+  以及 `!d.Auto` 的"认不准"）在带 Fast 时不返回，直接把 `d.Best` 写下去——`rank` 与
+  `Decide` 用同一套评分，所以它就是候选列表的第一条，也就是选择框里排在最上面的那个。
+  写之前照样走 `creditFromAlbum` 拿年份/公司/音轨/碟号，照样受勾选的字段和
+  `writeCreditFields`（只填空；带 overwrite 才 `Replace`）约束。**"写不下去"的行照旧停**：
+  没有同名候选、没有可搜的名字，任何模式下都没有东西可写，停下来才是对的。转换和补歌词
+  两条路不认这个开关——它是批量补标签时的流程取舍，不是匹配规则的改变。
 - **「覆盖已写入的标签」**（`job.Item.Force` + `writeCreditFields(..., overwrite)`）：已经有
   ID/专辑的文件会被重新认一次（Force 时忽略文件自己的 id 和专辑，按标签与文件名重搜），
   再用 `Replace` 写；`identityDiffers` 保证身份没变的文件不会白复制一遍——老工具写错的

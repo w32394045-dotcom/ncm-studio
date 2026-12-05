@@ -1363,6 +1363,11 @@ dialog.dlg-wide[open]{
              wrong. It re-identifies a file that already carries an id, and only
              rewrites the files whose identity actually changes. -->
         <label class="check"><input type="checkbox" id="creditOverwrite" checked><span data-i18n="credit.overwrite"></span></label>
+        <!-- Quick mode is the other answer to a row the batch cannot settle:
+             write its first candidate instead of parking it for a choice. Off by
+             default — the edition is the owner's knowledge — and remembered, so
+             a user who turned it on does not meet the question again. -->
+        <label class="check"><input type="checkbox" id="creditFast" data-i18n-attr="title:credit.fastHint"><span data-i18n="credit.fast"></span></label>
       </div>
 
       <div class="listhead">
@@ -5720,6 +5725,7 @@ async function startCredit(paths) {
       paths: list,
       fields: fields,
       overwrite: $("creditOverwrite").checked,
+      fast: $("creditFast").checked,
     });
     toast(t("credit.started", { n: r.queued }));
   } catch (err) {
@@ -5882,6 +5888,7 @@ $("creditBrowse").addEventListener("click", async () => {
   scanCredit(false);
 });
 $("creditRecursive").addEventListener("change", () => saveUI({ creditRecursive: $("creditRecursive").checked }));
+$("creditFast").addEventListener("change", () => saveUI({ creditFast: $("creditFast").checked }));
 $("creditAll").addEventListener("change", creditSyncAllBox);
 CREDIT_FIELDS.forEach((f) => creditFieldBox(f).addEventListener("change", () => updateCreditBar()));
 $("creditSelAll").addEventListener("click", () => {
@@ -8570,6 +8577,10 @@ async function boot() {
   });
   A.force = !!ui.aiForce;
   $("aiForce").checked = A.force;
+  // The tag page's quick mode is the same kind of choice: a standing answer
+  // about how the next batch behaves, brought back with the page so a user who
+  // turned it on does not have to look for it again.
+  $("creditFast").checked = !!ui.creditFast;
   showTab(ui.tab || "convert");
 
   renderDirCards();

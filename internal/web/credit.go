@@ -83,6 +83,12 @@ func (s *Server) handleCreditStart(w http.ResponseWriter, r *http.Request) {
 		// answer on the page, off by default only because the ordinary batch is
 		// about what is missing, not about what is there.
 		Overwrite bool `json:"overwrite"`
+		// Fast is the page's quick mode: a file the matcher cannot settle is
+		// written from its first candidate instead of being parked for a person
+		// to choose. Off by default — the question exists because the choice is
+		// the owner's — and a batch that turns it on is accepting that some
+		// releases may be written wrong and corrected later.
+		Fast bool `json:"fast"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON: %v", err)
@@ -109,6 +115,7 @@ func (s *Server) handleCreditStart(w http.ResponseWriter, r *http.Request) {
 			Name:   filepath.Base(abs),
 			Fields: req.Fields,
 			Force:  req.Overwrite,
+			Fast:   req.Fast,
 		})
 	}
 	if len(items) == 0 {

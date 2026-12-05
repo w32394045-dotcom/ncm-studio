@@ -33,6 +33,15 @@ import (
 // streaming for every actual client.
 func newTestServer(t *testing.T, proc job.Processor) (*httptest.Server, *store.Store, *job.Pool) {
 	t.Helper()
+	srv, st, pool, _ := newTestServerPools(t, proc)
+	return srv, st, pool
+}
+
+// newTestServerPools is newTestServer with the "fill in the tags" pool handed
+// back as well, for the tests that start a batch on that page and inspect the
+// items it queued.
+func newTestServerPools(t *testing.T, proc job.Processor) (*httptest.Server, *store.Store, *job.Pool, *job.Pool) {
+	t.Helper()
 
 	root := t.TempDir()
 	src := filepath.Join(root, "src")
@@ -63,12 +72,18 @@ func newTestServer(t *testing.T, proc job.Processor) (*httptest.Server, *store.S
 	}
 	pool := job.New(1, proc)
 
-	srv := httptest.NewServer(newServerWith(st, pool, nil).Handler())
+	idle := func(context.Context, *job.Item, job.Reporter) (job.Result, error) {
+		return job.Result{}, nil
+	}
+	credit := job.New(1, idle)
+
+	srv := httptest.NewServer(newServerWithPools(st, pool, credit, nil).Handler())
 	t.Cleanup(func() {
 		pool.Cancel()
+		credit.Cancel()
 		srv.Close()
 	})
-	return srv, st, pool
+	return srv, st, pool, credit
 }
 
 // TestEventStreamReachesClient is the regression test for the Flusher that
@@ -818,6 +833,14 @@ func TestWorkersSettingIsClampedAndPersisted(t *testing.T) {
 // backfill pool exists so the handler can be routed, and does nothing if a test
 // starts it; clients may be nil for the same reason.
 func newServerWith(st *store.Store, pool *job.Pool, clients backfill.ClientFor) *Server {
+	return newServerWithPools(st, pool, job.New(1, func(context.Context, *job.Item, job.Reporter) (job.Result, error) {
+		return job.Result{}, nil
+	}), clients)
+}
+
+// newServerWithPools is newServerWith with the "fill in the tags" pool named by
+// the caller, which a test about that page has to start and inspect.
+func newServerWithPools(st *store.Store, pool, credit *job.Pool, clients backfill.ClientFor) *Server {
 	idle := func(context.Context, *job.Item, job.Reporter) (job.Result, error) {
 		return job.Result{}, nil
 	}
@@ -826,6 +849,7 @@ func newServerWith(st *store.Store, pool *job.Pool, clients backfill.ClientFor) 
 		Lyrics:  job.New(1, idle),
 		LRC:     job.New(1, idle),
 		AI:      job.New(1, idle),
+		Credit:  credit,
 	}, backfill.NewSearcher(), clients, "test")
 }
 

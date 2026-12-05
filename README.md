@@ -149,6 +149,18 @@ Nine tabs:
   - With "Overwrite tags already written" ticked (on by default), files that already have an
     ID/album are identified again — that is the only way to fix tags a previous tool wrote wrongly.
     Files whose identity did not change are not rewritten.
+  - **Quick mode** (the "quick mode" checkbox in the toolbar, off by default): with it ticked, the
+    rows this batch **cannot settle no longer stop for a choice** — the **first candidate** is
+    written instead, the entry a chooser would have listed on top, together with its release, year,
+    track number, disc number and label. It is for "flush the whole library once, deal with the odd
+    wrong one later": one pass, no rows left waiting for review.
+    The trade, stated plainly: it may pick the wrong release, and on a row it was not sure about it
+    may even pick the wrong song — running the batch again with "Overwrite tags already written"
+    corrects that. **A row with no candidate at all still stops** (a search with no title-sharing
+    result, or a name with nothing searchable in it): there is nothing to write there, and stopping
+    is the right answer.
+    The switch is remembered in the browser, so the next visit starts where this one left off;
+    turning it off restores the ask-and-choose behaviour described above exactly.
 - **Fill in lyrics** — adds lyrics to audio that is already decrypted: searches NetEase using the tags
   and file name and writes them once the match is certain. A track that matched but has no lyrics is
   not a wasted run: the ID and the album are written all the same (see "Lyrics"). The directory box at

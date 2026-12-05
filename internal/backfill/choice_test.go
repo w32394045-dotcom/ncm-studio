@@ -537,3 +537,164 @@ func TestSuggestSearchesTheQueryTheUserTyped(t *testing.T) {
 		t.Errorf("Match searched again: %q", got)
 	}
 }
+
+// The quick mode is the page's answer to a row the batch would otherwise park:
+// the first candidate is written instead of a question being asked. These tests
+// pin both halves of that trade — what it writes, and what it deliberately still
+// refuses to write.
+
+// TestQuickModeWritesTheFirstCandidateOfATie: two editions of one recording score
+// the same. With the switch off the row stops (see
+// TestTieOnTheCreditPathParksTheRow); with it on the entry the page would have
+// listed on top is written, and the row says which release it took.
+func TestQuickModeWritesTheFirstCandidateOfATie(t *testing.T) {
+	h := newHarness(t, store.LyricsEmbed)
+	h.cat.search = tieReply
+	h.cat.album = albumReply
+	proc := h.creditProcessor()
+
+	path := h.flac(t, "tie.flac", &tag.Tags{
+		Title:   himegotoTitle,
+		Artists: strings.Split(himegotoCast, "; "),
+	})
+	res := runWith(t, proc, &job.Item{ID: "a", Path: path, Name: path, Fast: true})
+
+	if res.State != job.Done {
+		t.Fatalf("state = %v (%s), want done: the quick mode writes instead of asking", res.State, res.Reason)
+	}
+	if res.MusicID != 111 {
+		t.Errorf("music id = %d, want the first candidate (111)", res.MusicID)
+	}
+
+	info, err := tag.Inspect(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.MusicID != 111 {
+		t.Errorf("written id = %d, want the first candidate", info.MusicID)
+	}
+	if info.AlbumID != 18905 || info.Album != "ひめごと*クライシスターズ" {
+		t.Errorf("written album = %d %q, want the first candidate's release", info.AlbumID, info.Album)
+	}
+	// The release's own facts come from the album call, which is what every
+	// other write here does; the quick mode only skips the question.
+	if info.Year != 2003 || info.Label != "Lantis" {
+		t.Errorf("written year/label = %d %q, want the album's", info.Year, info.Label)
+	}
+}
+
+// TestQuickModeWritesTheFirstCandidateOfAnAlbumSearchTie is the same rule on the
+// other search the batch makes: the file names its album, so the batch asks the
+// album first, and two editions answer alike. This is the search the wrongly
+// tagged file took, because its own album tag sent it looking for the release it
+// already was on.
+func TestQuickModeWritesTheFirstCandidateOfAnAlbumSearchTie(t *testing.T) {
+	h := newHarness(t, store.LyricsEmbed)
+	h.cat.search = tieReply
+	h.cat.album = albumReply
+	proc := h.creditProcessor()
+
+	path := h.flac(t, "tie.flac", &tag.Tags{
+		Title:   himegotoTitle,
+		Artists: strings.Split(himegotoCast, "; "),
+		Album:   "ひめごと*クライシスターズ",
+	})
+	res := runWith(t, proc, &job.Item{ID: "a", Path: path, Name: path, Fast: true})
+
+	if res.State != job.Done {
+		t.Fatalf("state = %v (%s), want done", res.State, res.Reason)
+	}
+	if res.MusicID != 111 {
+		t.Errorf("music id = %d, want the first candidate (111)", res.MusicID)
+	}
+	info, err := tag.Inspect(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.AlbumID != 18905 {
+		t.Errorf("written album id = %d, want the first candidate's release", info.AlbumID)
+	}
+}
+
+// TestQuickModeTakesTheFirstCandidateWhenTheMatchIsNotConfident: the row that
+// was not sure at all — the title only partially matches — is the other half of
+// what the page used to stop on. The quick mode writes the first candidate here
+// too, which is the trade the switch is: an answer now, corrected later with
+// overwrite if it is the wrong one.
+func TestQuickModeTakesTheFirstCandidateWhenTheMatchIsNotConfident(t *testing.T) {
+	h := newHarness(t, store.LyricsEmbed)
+	// The base recording, not the version the file is: the suffix does not
+	// match, so the batch refuses on its own (see the "version suffix" case in
+	// lyric.Decide) and offers the candidate.
+	h.cat.search = `{"code":200,"result":{"songCount":1,"songs":[
+	 {"id":2008993850,"name":"ひめごと*クライシスターズ",
+	  "artists":[{"name":"高野麻里佳"},{"name":"石原夏織"},{"name":"金元寿子"},{"name":"津田美波"}],
+	  "album":{"id":18905,"name":"ひめごと*クライシスターズ"},"duration":214253}]}}`
+	h.cat.album = albumReply
+	proc := h.creditProcessor()
+
+	path := h.flac(t, "unsure.flac", &tag.Tags{
+		Title:   himegotoTitle,
+		Artists: strings.Split(himegotoCast, "; "),
+	})
+	res := runWith(t, proc, &job.Item{ID: "a", Path: path, Name: path, Fast: true})
+
+	if res.State != job.Done {
+		t.Fatalf("state = %v (%s), want done", res.State, res.Reason)
+	}
+	if res.MusicID != 2008993850 {
+		t.Errorf("music id = %d, want the first candidate", res.MusicID)
+	}
+	if got := h.cat.albumFetches(); len(got) == 0 {
+		t.Error("the release was never looked up, so the row would have no album")
+	}
+}
+
+// TestQuickModeStillParksARowWithNothingToOffer: the switch is not "write
+// anything". A search that offered no candidate sharing the title has nothing to
+// take, and the row still stops — writing the top hit of an unrelated search
+// would be a wrong song, not a wrong edition.
+func TestQuickModeStillParksARowWithNothingToOffer(t *testing.T) {
+	h := newHarness(t, store.LyricsEmbed)
+	h.cat.search = `{"code":200,"result":{"songCount":0,"songs":[]}}`
+	proc := h.creditProcessor()
+
+	path := h.flac(t, "nothing.flac", &tag.Tags{
+		Title:   himegotoTitle,
+		Artists: strings.Split(himegotoCast, "; "),
+	})
+	before := fileBytes(t, path)
+	res := runWith(t, proc, &job.Item{ID: "a", Path: path, Name: path, Fast: true})
+
+	if res.State != job.Review {
+		t.Fatalf("state = %v (%s), want review: there was nothing to write", res.State, res.Reason)
+	}
+	if len(res.Candidates) != 0 {
+		t.Errorf("candidates = %d, want none", len(res.Candidates))
+	}
+	if !equalBytes(before, fileBytes(t, path)) {
+		t.Error("a row with no candidate was written anyway")
+	}
+}
+
+// TestQuickModeOffRestoresTheQuestion: turning the switch back off is the
+// documented way to get the choice box back, so the same tie must park again —
+// it is the page, not a stored decision, that decides this.
+func TestQuickModeOffRestoresTheQuestion(t *testing.T) {
+	h := newHarness(t, store.LyricsEmbed)
+	h.cat.search = tieReply
+	proc := h.creditProcessor()
+
+	path := h.flac(t, "tie.flac", &tag.Tags{
+		Title:   himegotoTitle,
+		Artists: strings.Split(himegotoCast, "; "),
+	})
+	res := runWith(t, proc, &job.Item{ID: "a", Path: path, Name: path, Fast: false})
+
+	if res.State != job.Review || res.Reason != tieReason {
+		t.Fatalf("state = %v (%q), want review/%q", res.State, res.Reason, tieReason)
+	}
+	if len(res.Candidates) != 2 {
+		t.Errorf("candidates = %d, want both releases offered again", len(res.Candidates))
+	}
+}
