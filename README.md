@@ -149,6 +149,25 @@ Nine tabs:
   - With "Overwrite tags already written" ticked (on by default), files that already have an
     ID/album are identified again — that is the only way to fix tags a previous tool wrote wrongly.
     Files whose identity did not change are not rewritten.
+  - **Fill in only what is missing** (the checkbox in the toolbar): this batch
+    **works out per file what is missing and fills exactly that**, so you do not have to pick
+    among the eight field boxes. A file that carries a song id is looked up **by that id**
+    (one song call plus one album call per file, and one album request serves a whole folder),
+    which spends **no search request**; a file without an id is searched by name exactly as usual.
+    It writes only empty fields and **touches not one value already in the file** — so
+    "overwrite tags already written" and the eight field boxes take no part in this mode (the
+    page greys them out), and an overwrite box left ticked cannot turn a fill into a replace.
+    To correct what an older tool wrote wrongly, turn it off and use the field boxes + overwrite.
+  - **A file that carries its song id spends no search request at all**: the album name, release
+    year, label, track and disc numbers are asked for **by that id** (the per-song call plus the
+    album call — a different API from search, so it keeps answering while search is rate limiting
+    you). Only a file with no id, or one whose id-based lookups name no release, falls back to a
+    single search by name.
+  - **The row's marker never contradicts the row.** A gap says "missing …"; "complete" appears only
+    when nothing is missing; a file that is missing something NetEase simply does not have (some
+    tracks are listed without any release information) says "nothing on NetEase to fill this in";
+    and a file left alone because you only ticked a few field boxes says "the fields you asked for
+    are all there".
   - **Quick mode** (the "quick mode" checkbox in the toolbar, off by default): with it ticked, the
     rows this batch **cannot settle no longer stop for a choice** — the **first candidate** is
     written instead, the entry a chooser would have listed on top, together with its release, year,

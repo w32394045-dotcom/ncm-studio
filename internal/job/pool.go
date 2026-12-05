@@ -86,6 +86,14 @@ type Item struct {
 	// the credit processor's quick mode.
 	Fast bool `json:"fast,omitempty"`
 
+	// FillOnly is the same page's "fill in only what is missing" mode: the
+	// batch decides per file which parts of the identity are gaps and writes
+	// those, and it is a promise that a value already in the file is never
+	// touched — no Replace, whatever the overwrite box says. It also takes the
+	// cheap route when the file names its own track: the song id answers the
+	// release, so no name search is spent finding an album the id already knows.
+	FillOnly bool `json:"fillOnly,omitempty"`
+
 	// Fields limits what a credit-only batch may write — "id", "title",
 	// "artist", "album", "year", "track", "disc" and "label", the fields the
 	// "fill in the missing tags" page offers separately. Empty means all of

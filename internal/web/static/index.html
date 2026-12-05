@@ -1363,6 +1363,11 @@ dialog.dlg-wide[open]{
              wrong. It re-identifies a file that already carries an id, and only
              rewrites the files whose identity actually changes. -->
         <label class="check"><input type="checkbox" id="creditOverwrite" checked><span data-i18n="credit.overwrite"></span></label>
+        <!-- Fill-only is the safe automatic mode: the batch works out what each
+             file is missing and fills exactly that, and it never replaces a value
+             the file already carries. It overrides the field boxes and the
+             overwrite switch, so those are disabled while it is on. -->
+        <label class="check"><input type="checkbox" id="creditFillOnly" data-i18n-attr="title:credit.fillOnlyHint"><span data-i18n="credit.fillOnly"></span></label>
         <!-- Quick mode is the other answer to a row the batch cannot settle:
              write its first candidate instead of parking it for a choice. Off by
              default — the edition is the owner's knowledge — and remembered, so
@@ -4309,6 +4314,9 @@ const REASON_KEYS = {
   "lyrics are off for this file": "off",
   "this track has no lyrics": "noLyrics",
   "rate-limited": "rateLimited",
+  // The tag batch after a lookup that filled nothing although the file still
+  // had gaps: the track is on NetEase but without a release behind it.
+  "the catalogue had nothing to add": "catalogueSilent",
   // The .lrc page's refusals.
   "this file has no lyrics to write out": "noLyricsOut",
   "a .lrc is already there and it was not to be replaced": "lrcExists",
@@ -5097,7 +5105,26 @@ function creditSyncAllBox() {
   CREDIT_FIELDS.forEach((f) => {
     const box = creditFieldBox(f);
     if (all) box.checked = true;
-    box.disabled = all;
+    box.disabled = all || creditFillOnly();
+  });
+}
+
+// creditFillOnly is the page's "只补缺的" mode. The server decides the two
+// switches it overrides — the field boxes and overwrite — so the page makes them
+// look out of reach instead of letting a click promise something it will ignore.
+function creditFillOnly() {
+  return $("creditFillOnly").checked;
+}
+
+function syncCreditFillOnly() {
+  const on = creditFillOnly();
+  const why = on ? t("credit.fillOnlyHint") : "";
+  $("creditAll").disabled = on;
+  $("creditAll").title = why;
+  $("creditOverwrite").disabled = on;
+  $("creditOverwrite").title = why;
+  CREDIT_FIELDS.forEach((f) => {
+    creditFieldBox(f).disabled = on || $("creditAll").checked;
   });
 }
 
@@ -5245,13 +5272,14 @@ function creditRow(e) {
 // creditReasonText puts a skipped row's reason into the page's language. The
 // processor's reasons are short constants; one this page has not been taught is
 // shown as it arrived, which is still better than nothing.
-function creditReasonText(job) {
+function creditReasonText(job, hasGaps) {
   switch (job.reason) {
-    // "Already tagged" is not a different outcome from a file that was complete
-    // when the scan read it: both are files with nothing left to write, and the
-    // row's sub-line says 資訊完整 either way. Saying 本來就有 next to it read as
-    // two different verdicts on one row.
-    case "already tagged": return t("credit.complete");
+    // "Already tagged" is the field-scoped answer: what this batch was asked to
+    // write is already there. A row that still lists gaps under that chip is a
+    // file the user asked for less than it needs, and the chip has to say that
+    // rather than claim the file is complete — two verdicts on one row is
+    // exactly what this page must never show.
+    case "already tagged": return hasGaps ? t("credit.askedComplete") : t("credit.complete");
     case "nothing to write for this file": return t("credit.nothingToWrite");
     case "rate-limited": return t("reason.rateLimited");
     // Everything else the matcher says is already translated for the lyrics
@@ -5317,7 +5345,7 @@ function patchCreditRow(path) {
     chip.hidden = false;
     if (job.state === "running") { chip.className = "chip chip-run"; chip.textContent = t("credit.stateRunning"); }
     else if (job.state === "done") { chip.className = "chip chip-ok"; chip.textContent = t("credit.stateDone"); }
-    else if (job.state === "skipped") { chip.className = "chip"; chip.textContent = creditReasonText(job); }
+    else if (job.state === "skipped") { chip.className = "chip"; chip.textContent = creditReasonText(job, missing.length > 0); }
     else if (job.state === "failed") { chip.className = "chip chip-err"; chip.textContent = job.error || t("state.failed"); }
     else if (job.state === "review") {
       // Not waiting in a queue: the batch is over and this file needs a person
@@ -5325,7 +5353,7 @@ function patchCreditRow(path) {
       // is where the choosing happens now; the chip is the row's marker.
       chip.className = "chip chip-warn";
       chip.textContent = t("state.review");
-      chip.title = creditReasonText(job);
+      chip.title = creditReasonText(job, missing.length > 0);
     }
     else { chip.className = "chip"; chip.textContent = t("state.pending"); }
   } else if (!missing.length) {
@@ -5717,7 +5745,9 @@ async function startCredit(paths) {
   if (!auto) M.retryRound = 0;
   const list = auto ? paths : Array.from(M.selected);
   if (!list.length) { toast(t("run.nothingSelected"), "err"); return; }
-  const fields = creditWantedFields();
+  // Fill-only decides the fields itself, so the page does not offer to narrow
+  // them — an empty list is the server's "every gap".
+  const fields = creditFillOnly() ? [] : creditWantedFields();
   if (fields === null) { toast(t("credit.noField"), "err"); return; }
   $("creditStart").disabled = true;
   try {
@@ -5726,6 +5756,7 @@ async function startCredit(paths) {
       fields: fields,
       overwrite: $("creditOverwrite").checked,
       fast: $("creditFast").checked,
+      fillOnly: creditFillOnly(),
     });
     toast(t("credit.started", { n: r.queued }));
   } catch (err) {
@@ -5889,6 +5920,11 @@ $("creditBrowse").addEventListener("click", async () => {
 });
 $("creditRecursive").addEventListener("change", () => saveUI({ creditRecursive: $("creditRecursive").checked }));
 $("creditFast").addEventListener("change", () => saveUI({ creditFast: $("creditFast").checked }));
+$("creditFillOnly").addEventListener("change", () => {
+  syncCreditFillOnly();
+  saveUI({ creditFillOnly: $("creditFillOnly").checked });
+  updateCreditBar();
+});
 $("creditAll").addEventListener("change", creditSyncAllBox);
 CREDIT_FIELDS.forEach((f) => creditFieldBox(f).addEventListener("change", () => updateCreditBar()));
 $("creditSelAll").addEventListener("click", () => {
@@ -8581,6 +8617,11 @@ async function boot() {
   // about how the next batch behaves, brought back with the page so a user who
   // turned it on does not have to look for it again.
   $("creditFast").checked = !!ui.creditFast;
+  // Fill-only answers the field boxes and overwrite on the server, so the page
+  // brings it back before anything is drawn and then makes those two look
+  // disabled, exactly as they were when it was left on.
+  $("creditFillOnly").checked = !!ui.creditFillOnly;
+  syncCreditFillOnly();
   showTab(ui.tab || "convert");
 
   renderDirCards();

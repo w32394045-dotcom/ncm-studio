@@ -89,6 +89,14 @@ func (s *Server) handleCreditStart(w http.ResponseWriter, r *http.Request) {
 		// the owner's — and a batch that turns it on is accepting that some
 		// releases may be written wrong and corrected later.
 		Fast bool `json:"fast"`
+		// FillOnly is the page's "只补缺的" mode: the batch works out for itself
+		// what each file is missing and fills exactly that, and it never touches
+		// a value the file already carries. It therefore overrides both of the
+		// switches beside it — the field boxes (every gap is in scope, the page
+		// need not know which) and overwrite (a replace is not a fill) — which is
+		// the promise that makes it safe to run over a library that is only
+		// partly right.
+		FillOnly bool `json:"fillOnly"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON: %v", err)
@@ -109,13 +117,24 @@ func (s *Server) handleCreditStart(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
+		// Fill-only decides the two switches that would narrow or widen what it
+		// may do, rather than sharing the decision with them: every gap is in
+		// scope, and nothing is replaced. An overwrite asked for beside it is
+		// dropped here so the promise holds no matter what the page sent.
+		fields := req.Fields
+		overwrite := req.Overwrite
+		if req.FillOnly {
+			fields = nil
+			overwrite = false
+		}
 		items = append(items, &job.Item{
-			ID:     abs,
-			Path:   abs,
-			Name:   filepath.Base(abs),
-			Fields: req.Fields,
-			Force:  req.Overwrite,
-			Fast:   req.Fast,
+			ID:       abs,
+			Path:     abs,
+			Name:     filepath.Base(abs),
+			Fields:   fields,
+			Force:    overwrite,
+			Fast:     req.Fast,
+			FillOnly: req.FillOnly,
 		})
 	}
 	if len(items) == 0 {

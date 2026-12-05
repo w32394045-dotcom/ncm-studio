@@ -127,17 +127,36 @@ func Processor(opts Options) job.Processor {
 		musicID := info.MusicID
 		credit := tag.Credit{MusicID: musicID}
 		var ranked []job.Match
+		// fillOnly is the page's "只补缺的" mode. It means three things, and all
+		// three are promises to the user: every gap is filled (the page does not
+		// have to know which fields those are), nothing already in the file is
+		// replaced, and a file that names its own track is completed from that
+		// id instead of from a name search — an album the id already knows does
+		// not have to be found by searching for it. See the needs below.
+		fillOnly := opts.CreditOnly && it.FillOnly
 		// A file the user asked to overwrite is identified again from its tags
 		// and its name, id and album included. An id says which recording the
 		// file was once matched to, and a match made by an older build — the
 		// wrong edition of a work that has several — is exactly what this is
 		// for. Nothing is written unless the new match is confident.
-		force := opts.CreditOnly && it.Force
+		//
+		// Fill-only is the one setting that wins over it: its whole promise is
+		// that a value already in the file is left alone, and a replace is the
+		// one write that would not.
+		force := opts.CreditOnly && it.Force && !fillOnly
 		if force {
 			musicID = 0
 			credit = tag.Credit{}
 		}
-		needNames := !named(info) || (opts.CreditOnly && strings.TrimSpace(info.Album) == "")
+		// The name search below exists to give a file that cannot name itself
+		// the catalogue's spelling of its title and artists. Everything else a
+		// credit batch needs about the release — its name, date, label and this
+		// track's position — comes from the id-based calls, which are a
+		// different API from the search endpoint and are not refused the way
+		// search is. So the search is spent only where it is the only way to
+		// learn a name, and a file that already carries its id and its names
+		// never touches the rate-limited endpoint at all.
+		needNames := !named(info)
 		if musicID > 0 && needNames {
 			// The id says which track this is, but the file does not carry the
 			// name itself — and a player that cannot name a track will not show
@@ -284,6 +303,51 @@ func Processor(opts Options) job.Processor {
 			if wantsCatalogue(it.Fields) {
 				credit = creditFromAlbum(ctx, client, info, credit)
 			}
+			// The id-based calls are the cheap and unthrottled way to learn the
+			// release; the search endpoint is the expensive, rate-limited one.
+			// So the search is spent here only when those calls came back with
+			// no release at all — the case where the album detail call failed
+			// and the search answer is the only thing that still knows a name
+			// and a year. A refusal there is reported as the rate limit it is,
+			// not as the catalogue having nothing to say.
+			var fallbackErr error
+			if !fillOnly && credit.MusicID > 0 && credit.AlbumID == 0 &&
+				strings.TrimSpace(info.Album) == "" && strings.TrimSpace(credit.Album) == "" {
+				if q := queryFor(info, it.Name); q.Title != "" {
+					if cands, err := searches.pool(ctx, client, q); err != nil {
+						fallbackErr = err
+					} else {
+						for _, c := range cands {
+							if c.MusicID != credit.MusicID {
+								continue
+							}
+							credit.Album, credit.AlbumID = c.Album, c.AlbumID
+							if credit.Year == 0 {
+								credit.Year = c.Year
+							}
+							break
+						}
+					}
+				}
+			}
+			if fallbackErr != nil && errors.Is(fallbackErr, lyric.ErrSearchRateLimited) {
+				return job.Result{State: job.Skipped, Reason: rateLimitedReason, SearchLimited: true}, nil
+			}
+			// Nothing to write can mean two different things, and the row's
+			// answer is not the same one. If the file is still missing fields
+			// the batch asked for and this credit fills none of them, the
+			// catalogue simply had nothing to say about the track — a track
+			// NetEase lists without an album is the measured case: the per-song
+			// answer comes back with every release field empty. Calling that
+			// "already tagged" is what made a row read 資訊完整 above a list of
+			// gaps it was still missing. See catalogueSilentReason.
+			//
+			// The id is checked separately because an id the file lacks is a
+			// write on its own, however empty the rest of the answer is.
+			if !force && creditWantedMissing(info, it.Fields) && !creditFields(credit, it.Fields).Fills(info) &&
+				(credit.MusicID <= 0 || credit.MusicID == info.MusicID) {
+				return job.Result{State: job.Skipped, Reason: catalogueSilentReason}, nil
+			}
 			return writeCreditFields(info, credit, it.Fields, force)
 		}
 
@@ -354,6 +418,16 @@ func creditOf(d lyric.Decision) tag.Credit {
 // rateLimitedReason is the item reason for a row the catalogue would not answer
 // for. The pages translate it; the string is what travels on the event.
 const rateLimitedReason = "rate-limited"
+
+// catalogueSilentReason is the item reason for a row that is still missing
+// fields after the lookup, because the catalogue had nothing to fill them with.
+//
+// It is deliberately not "already tagged". That says the file needs nothing;
+// this says the file needs something NetEase does not have — a track listed
+// without a release, which the per-song answer reports as an empty album id, an
+// empty name and a zero date. A row that reads 資訊完整 above a list of gaps is
+// the complaint this exists to answer.
+const catalogueSilentReason = "the catalogue had nothing to add"
 
 // Outcome is what applying lyrics to one file did.
 //
@@ -548,7 +622,7 @@ func creditFromAlbum(ctx context.Context, client *lyric.Client, info *tag.AudioI
 	}
 	if albumID == 0 && credit.MusicID > 0 {
 		if s, err := client.Song(ctx, credit.MusicID); err == nil && s != nil {
-			credit = fillFromSong(credit, *s)
+			credit = fillFromSong(info, credit, *s)
 			albumID = s.AlbumID
 		}
 	}
@@ -569,6 +643,12 @@ func creditFromAlbum(ctx context.Context, client *lyric.Client, info *tag.AudioI
 		credit.Label = album.Label
 	}
 	credit.AlbumID = album.ID
+	// The name is filled only where the file has none: it is the release's own
+	// spelling, which a file that already names its album does not need to be
+	// told, and overwriting a user's spelling is not what a lookup is for.
+	if strings.TrimSpace(credit.Album) == "" && strings.TrimSpace(info.Album) == "" && album.Name != "" {
+		credit.Album = album.Name
+	}
 	if t, ok := album.Tracks[credit.MusicID]; ok {
 		credit.Track, credit.Disc = t.No, t.Disc
 	}
@@ -580,9 +660,16 @@ func creditFromAlbum(ctx context.Context, client *lyric.Client, info *tag.AudioI
 // whose tags name no album: the answer describes that one track, so its
 // position is the file's own, and the album id it reports is stored so the
 // album call can cover the rest of the folder next time.
-func fillFromSong(credit tag.Credit, s lyric.Song) tag.Credit {
+//
+// The album name travels the same way — only into a file that has none. That is
+// what lets a file carrying its song id be completed without a name search: the
+// id already names the release, and this answer spells it.
+func fillFromSong(info *tag.AudioInfo, credit tag.Credit, s lyric.Song) tag.Credit {
 	if credit.AlbumID == 0 {
 		credit.AlbumID = s.AlbumID
+	}
+	if strings.TrimSpace(credit.Album) == "" && strings.TrimSpace(info.Album) == "" && s.AlbumName != "" {
+		credit.Album = s.AlbumName
 	}
 	if credit.Year == 0 {
 		credit.Year = s.Year

@@ -157,6 +157,23 @@ node tools/check-static.cjs
   ID/专辑的文件会被重新认一次（Force 时忽略文件自己的 id 和专辑，按标签与文件名重搜），
   再用 `Replace` 写；`identityDiffers` 保证身份没变的文件不会白复制一遍——老工具写错的
   标签靠这一条修，而正常批次仍然只填空字段。
+- **「只补缺的」是同一页的另一个模式（`job.Item.FillOnly`），也是唯一会覆盖旁边开关的模式。**
+  它在处理器里做三件事：① 忽略传来的字段列表（`Fields=nil`，即全部字段，`creditWantedMissing` /
+  `writeCreditFields` 仍然只填空的）；② 强制 `force=false`，也就是永远不带 `Replace`——页面上
+  勾着的「覆盖」在 start 里被丢掉，处理器里也再挡一次，所以"文件里已有的信息不动"是硬保证；
+  ③ 有 ID 时**不再为了拿专辑名去按名字搜**（`needNames` 只在文件连歌名/歌手都没有时成立），
+  改由 `client.Song` → `client.Album` 用 ID 直接问，`lyric.Song.AlbumName` 就是为此新增的字段，
+  `fillFromSong` / `creditFromAlbum` 只在**文件没有专辑名**时才把目录的名字写进 credit。
+  这条路径比普通批次省掉的就是那次名字搜索，而补信息页的限流几乎全花在搜索上。
+- **两条"没写东西"的理由必须分开，否则行上的标记自相矛盾。** `writeCreditFields` 的
+  `already tagged` 只表示"这一批要的字段都在了"；文件还缺字段、而这次查询什么也没补上时，
+  返回的是 `catalogueSilentReason`（"the catalogue had nothing to add"）——实测有些曲目
+  网易云压根没有发行版信息（歌曲详情返回 `album.id=0`、空名字、`publishTime=0`），
+  这种行以前被标成"資訊完整"却又列出缺失字段。页面上 `creditReasonText` 再按"这一行是否
+  还缺东西"把 `already tagged` 分成「資訊完整」和「所選的字段都已齊」。
+- **搜索是最后手段，不是默认路径。** 有 ID 的文件先用 `Song`/`Album` 把发行版问出来；
+  只有这两路都没给出专辑（专辑接口失败、或目录回答没有发行版）才退回一次名字搜索，
+  那一次被限流时的 reason 是 `rate-limited`（`SearchLimited` 一起置位），不是"没东西可补"。
 - **转换时遇到 Tie 也不写发行版**：`pipeline` 只留 ID 和歌词、专辑留空（`releaseAmbiguous`），
   文件回到补信息页由用户挑，转换不会再把某个乐章写到别的版本上。
 - **「补信息」页是独立的池和处理器模式，不是补歌词的开关。** `backfill.Options.CreditOnly`

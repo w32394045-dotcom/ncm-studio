@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"ncm-studio/internal/job"
@@ -430,6 +431,209 @@ func TestCreditOnlyLearnsTheReleaseFromTheSongCall(t *testing.T) {
 	}
 	if got := h.cat.songFetches(); len(got) != 1 {
 		t.Errorf("second run made a song request: %d total", len(got))
+	}
+}
+
+// The "只补缺的" mode is three promises at once, and each of these tests is one
+// of them: the id is enough to find the release (no name search), a value the
+// file already carries is never replaced, and a file with nothing missing costs
+// no request at all.
+
+// TestFillOnlyUsesTheIdInsteadOfSearchingForTheAlbum is the reason the mode is
+// cheaper than the ordinary batch: a file that names its own track can be given
+// its album from that id, so the name search the batch would otherwise spend
+// looking the album up is not spent at all.
+func TestFillOnlyUsesTheIdInsteadOfSearchingForTheAlbum(t *testing.T) {
+	h := newHarness(t, store.LyricsEmbed)
+	h.cat.song = songReply
+	h.cat.album = albumReply
+	proc := h.creditProcessor()
+
+	path := h.flac(t, "id-only.flac", &tag.Tags{
+		Title:   himegotoTitle,
+		Artists: strings.Split(himegotoCast, "; "),
+		MusicID: himegotoID,
+	})
+	res := runWith(t, proc, &job.Item{ID: "a", Path: path, Name: filepath.Base(path), FillOnly: true})
+
+	if res.State != job.Done {
+		t.Fatalf("state = %v (%s), want done", res.State, res.Reason)
+	}
+	if got := h.cat.searches(); len(got) != 0 {
+		t.Errorf("searched by name although the file carried its id: %q", got)
+	}
+	if got := h.cat.songFetches(); len(got) != 1 || got[0] != "[2008994719]" {
+		t.Errorf("song fetches = %q, want the file's own id once", got)
+	}
+
+	info, err := tag.Inspect(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.AlbumID != 18905 || info.Album != "ひめごと*クライシスターズ" {
+		t.Errorf("album = %d %q, want the release the song id named", info.AlbumID, info.Album)
+	}
+	if info.Year != 2003 || info.Track != 2 || info.Disc != 1 || info.Label != "Lantis" {
+		t.Errorf("file = year %d track %d disc %d label %q, want the release's values",
+			info.Year, info.Track, info.Disc, info.Label)
+	}
+	if info.Title != himegotoTitle {
+		t.Errorf("title = %q, want the file's own", info.Title)
+	}
+}
+
+// TestFillOnlyNeverReplacesWhatTheFileAlreadySays is the promise that makes the
+// mode safe to run over a library that is only partly right: the page's
+// overwrite box may still be ticked from an earlier batch, and fill-only wins
+// over it. The file keeps its own spelling of everything it already had.
+func TestFillOnlyNeverReplacesWhatTheFileAlreadySays(t *testing.T) {
+	h := newHarness(t, store.LyricsEmbed)
+	h.cat.song = songReply
+	h.cat.album = albumReply
+	proc := h.creditProcessor()
+
+	path := h.flac(t, "mine.flac", &tag.Tags{
+		Title:   "My Own Title",
+		Artists: []string{"My Artist"},
+		Album:   "My Own Spelling",
+		MusicID: himegotoID,
+	})
+	// Force is what the overwrite box sends; FillOnly has to win over it.
+	res := runWith(t, proc, &job.Item{
+		ID: "a", Path: path, Name: filepath.Base(path), FillOnly: true, Force: true,
+	})
+	if res.State != job.Done {
+		t.Fatalf("state = %v (%s), want done", res.State, res.Reason)
+	}
+
+	info, err := tag.Inspect(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Title != "My Own Title" || info.Album != "My Own Spelling" {
+		t.Errorf("title/album = %q/%q, want the file's own: fill-only must not replace",
+			info.Title, info.Album)
+	}
+	if len(info.Artists) != 1 || info.Artists[0] != "My Artist" {
+		t.Errorf("artists = %v, want the file's own", info.Artists)
+	}
+	// What was missing is still filled, or the mode would do nothing at all.
+	if info.Year != 2003 || info.Track != 2 || info.Disc != 1 || info.Label != "Lantis" {
+		t.Errorf("file = year %d track %d disc %d label %q, want the missing ones filled",
+			info.Year, info.Track, info.Disc, info.Label)
+	}
+}
+
+// TestFillOnlyStillSearchesByNameWithoutAnID is the other half of "有 ID 就用 ID":
+// a file with no id is searched exactly as the ordinary batch does, because
+// there is nothing else to search with.
+func TestFillOnlyStillSearchesByNameWithoutAnID(t *testing.T) {
+	h := newHarness(t, store.LyricsEmbed)
+	h.cat.search = searchReplyWithAlbum
+	h.cat.album = albumReply
+	proc := h.creditProcessor()
+
+	path := h.flac(t, "no-id.flac", &tag.Tags{
+		Title:   himegotoTitle,
+		Artists: strings.Split(himegotoCast, "; "),
+	})
+	res := runWith(t, proc, &job.Item{ID: "a", Path: path, Name: filepath.Base(path), FillOnly: true})
+
+	if res.State != job.Done {
+		t.Fatalf("state = %v (%s), want done", res.State, res.Reason)
+	}
+	if got := h.cat.searches(); len(got) == 0 {
+		t.Error("a file with no id was not searched by name")
+	}
+	info, err := tag.Inspect(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.MusicID != himegotoID {
+		t.Errorf("music id = %d, want the match's %d", info.MusicID, himegotoID)
+	}
+	if info.Album != "ひめごと*クライシスターズ" {
+		t.Errorf("album = %q, want the match's release", info.Album)
+	}
+}
+
+// TestCatalogueSilentReasonIsNotAlreadyTagged is the user's screenshot, made
+// repeatable: a track NetEase lists without a release behind it answers the
+// per-song call with an empty album id, no name and a zero date, so nothing can
+// be filled. The row is still missing fields, and saying "already tagged" there
+// put 資訊完整 above a list of gaps. The reason has to say the catalogue had
+// nothing to add instead.
+func TestCatalogueSilentReasonIsNotAlreadyTagged(t *testing.T) {
+	h := newHarness(t, store.LyricsEmbed)
+	// The exact answer the live endpoint gave for this shape: the song is there,
+	// the release is not. The search offers nothing either — that is the state
+	// the real file was in when its row was looked at, because the search
+	// endpoint was refusing.
+	h.cat.song = `{"code":200,"songs":[{"id":2008994719,"no":0,"disc":"1",
+	 "album":{"id":0,"name":"","company":"","publishTime":0}}]}`
+	h.cat.search = `{"code":200,"result":{"songCount":0,"songs":[]}}`
+	proc := h.creditProcessor()
+
+	path := h.flac(t, "no-release.flac", &tag.Tags{
+		Title:   himegotoTitle,
+		Artists: strings.Split(himegotoCast, "; "),
+		MusicID: himegotoID,
+		Disc:    1,
+	})
+	before := fileBytes(t, path)
+	res := runWith(t, proc, &job.Item{ID: "a", Path: path, Name: filepath.Base(path)})
+
+	if res.State != job.Skipped {
+		t.Fatalf("state = %v (%s), want skipped", res.State, res.Reason)
+	}
+	if res.Reason != catalogueSilentReason {
+		t.Errorf("reason = %q, want %q: the file still has gaps, so it is not complete",
+			res.Reason, catalogueSilentReason)
+	}
+	if !equalBytes(before, fileBytes(t, path)) {
+		t.Error("a file the catalogue could not answer for was rewritten")
+	}
+}
+
+// TestAlreadyTaggedIsKeptWhenNothingIsMissing is the other side of that
+// distinction: a file that really satisfies the batch is still "already tagged",
+// so the two reasons do not collapse into one.
+func TestAlreadyTaggedIsKeptWhenNothingIsMissing(t *testing.T) {
+	h := newHarness(t, store.LyricsEmbed)
+	proc := h.creditProcessor()
+
+	path := h.flac(t, "complete.flac", wrongEditionTags(himegotoTitle))
+	res := runWith(t, proc, &job.Item{ID: "a", Path: path, Name: filepath.Base(path)})
+
+	if res.State != job.Skipped || res.Reason != "already tagged" {
+		t.Fatalf("state = %v (%q), want skipped/already tagged", res.State, res.Reason)
+	}
+}
+
+// TestFillOnlyLeavesACompleteFileAlone: nothing missing means nothing to ask,
+// so a second pass over a finished folder costs no request at all.
+func TestFillOnlyLeavesACompleteFileAlone(t *testing.T) {
+	h := newHarness(t, store.LyricsEmbed)
+	proc := h.creditProcessor()
+
+	path := h.flac(t, "complete.flac", wrongEditionTags(himegotoTitle))
+	before := fileBytes(t, path)
+	res := runWith(t, proc, &job.Item{ID: "a", Path: path, Name: filepath.Base(path), FillOnly: true})
+
+	if res.State != job.Skipped {
+		t.Fatalf("state = %v (%s), want skipped", res.State, res.Reason)
+	}
+	if !equalBytes(before, fileBytes(t, path)) {
+		t.Error("a complete file was rewritten")
+	}
+	if got := h.cat.searches(); len(got) != 0 {
+		t.Errorf("searches = %q, want none for a complete file", got)
+	}
+	if got := h.cat.songFetches(); len(got) != 0 {
+		t.Errorf("song fetches = %q, want none for a complete file", got)
+	}
+	if got := h.cat.albumFetches(); len(got) != 0 {
+		t.Errorf("album fetches = %q, want none for a complete file", got)
 	}
 }
 

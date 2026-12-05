@@ -99,6 +99,49 @@ func TestCreditStartStillCarriesTheOlderSwitches(t *testing.T) {
 	}
 }
 
+// TestCreditStartCarriesFillOnly: the mode decides the two switches beside it
+// rather than sharing the decision with them. Every field is in scope — the page
+// need not know which ones are gaps — and a replace is refused, so an overwrite
+// box left ticked from an earlier batch cannot turn a fill into an overwrite.
+func TestCreditStartCarriesFillOnly(t *testing.T) {
+	srv, _, _, credit := newTestServerPools(t, nil)
+
+	path := filepath.Join(t.TempDir(), "fill.flac")
+	payload, err := json.Marshal(map[string]any{
+		"paths":     []string{path},
+		"fillOnly":  true,
+		"overwrite": true,
+		"fields":    []string{"year"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Post(srv.URL+"/api/credit/start", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("start status %d", resp.StatusCode)
+	}
+
+	waitIdle(t, credit)
+	items := credit.Snapshot()
+	if len(items) != 1 {
+		t.Fatalf("queued %d item(s), want 1", len(items))
+	}
+	it := items[0]
+	if !it.FillOnly {
+		t.Error("FillOnly did not reach the processor")
+	}
+	if it.Force {
+		t.Error("overwrite was kept although fill-only refuses to replace anything")
+	}
+	if len(it.Fields) != 0 {
+		t.Errorf("fields = %v, want all of them: the mode picks the gaps itself", it.Fields)
+	}
+}
+
 // TestCreditStartRefusesAnEmptySelection is the guard the flag must not weaken:
 // a batch with no files is still a mistake, not an empty success.
 func TestCreditStartRefusesAnEmptySelection(t *testing.T) {

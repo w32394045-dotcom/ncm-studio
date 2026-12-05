@@ -37,10 +37,15 @@ type Song struct {
 	// what the album call needs, and what is written into the file as
 	// NETEASE_ALBUM_ID so the next pass can skip this call.
 	AlbumID int64
-	Year    int
-	Track   int
-	Disc    int
-	Label   string
+	// AlbumName is that release's name. It is here for the same reason AlbumID
+	// is: a file that carries a song id and no album can be given the release
+	// straight from this answer, without spending a name search to be told the
+	// album the id already names.
+	AlbumName string
+	Year      int
+	Track     int
+	Disc      int
+	Label     string
 }
 
 // flexInt reads a number that the catalogue sometimes sends as a JSON number
@@ -165,12 +170,13 @@ func (c *Client) fetchSong(ctx context.Context, musicID int64) (*Song, error) {
 
 	s := r.Songs[0]
 	out := &Song{
-		MusicID: musicID,
-		AlbumID: s.Album.ID,
-		Year:    releaseYear(s.Album.PublishTime),
-		Track:   trackNumber(int(s.No)),
-		Disc:    trackNumber(int(s.Disc)),
-		Label:   strings.TrimSpace(s.Album.Company),
+		MusicID:   musicID,
+		AlbumID:   s.Album.ID,
+		AlbumName: strings.TrimSpace(s.Album.Name),
+		Year:      releaseYear(s.Album.PublishTime),
+		Track:     trackNumber(int(s.No)),
+		Disc:      trackNumber(int(s.Disc)),
+		Label:     strings.TrimSpace(s.Album.Company),
 	}
 	return out, nil
 }
