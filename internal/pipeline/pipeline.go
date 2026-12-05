@@ -507,24 +507,35 @@ func resolveOutput(c *ncm.Container, srcPath, format string, opts Options) (path
 // and the track can never be written again. The temp is this program's own and
 // never wanted across runs, so the repair is to remove it and try once more,
 // dropping a read-only attribute first if one came back with it.
-func createOutput(path string) (*os.File, error) {
-	f, err := os.Create(path)
+func createOutput(final string) (string, *os.File, error) {
+	// The usual staging name first. A leftover one is removed and retried,
+	// because a half-written temp from a stopped run is never wanted.
+	name := final + ".part"
+	f, err := os.Create(name)
 	if err == nil {
-		return f, nil
+		return name, f, nil
 	}
-	if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
-		if chmodErr := os.Chmod(path, 0o666); chmodErr == nil {
-			_ = os.Remove(path)
+	if rmErr := os.Remove(name); rmErr != nil && !os.IsNotExist(rmErr) {
+		if chmodErr := os.Chmod(name, 0o666); chmodErr == nil {
+			_ = os.Remove(name)
 		}
 	}
-	return os.Create(path)
+	if f, err = os.Create(name); err == nil {
+		return name, f, nil
+	}
+	// Still unopenable: the old temp is in delete-pending, or a scanner holds
+	// it, and no amount of retrying frees the name. The track is still
+	// decodable — it only needs somewhere else to be written. A name of its own
+	// costs nothing and is renamed into place like any other temp.
+	name = fmt.Sprintf("%s.%d.part", final, time.Now().UnixNano())
+	f, err = os.Create(name)
+	return name, f, err
 }
 
 // write streams the decrypted audio into a temporary file and renames it into
 // place, so an interrupted run never leaves a partial file looking complete.
 func write(ctx context.Context, c *ncm.Container, head []byte, res *Result, tags *tag.Tags, report func(Progress)) error {
-	tmp := res.OutputPath + ".part"
-	out, err := createOutput(tmp)
+	tmp, out, err := createOutput(res.OutputPath)
 	if err != nil {
 		return fmt.Errorf("create output: %w", err)
 	}

@@ -1,6 +1,7 @@
 package tag
 
 import (
+	"fmt"
 	"os"
 	"time"
 )
@@ -16,20 +17,28 @@ import (
 // deleting a hidden file. The temp is this package's own and is never wanted
 // across runs, so the repair is to remove it and try once more — after dropping
 // a read-only attribute, which a half-written file can also carry.
-func createTemp(path string, perm os.FileMode) (*os.File, error) {
+func createTemp(path string, perm os.FileMode) (string, *os.File, error) {
+	name := path
 	open := func() (*os.File, error) {
-		return os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+		return os.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
 	}
 	f, err := open()
 	if err == nil {
-		return f, nil
+		return name, f, nil
 	}
-	if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
-		if chmodErr := os.Chmod(path, 0o666); chmodErr == nil {
-			_ = os.Remove(path)
+	if rmErr := os.Remove(name); rmErr != nil && !os.IsNotExist(rmErr) {
+		if chmodErr := os.Chmod(name, 0o666); chmodErr == nil {
+			_ = os.Remove(name)
 		}
 	}
-	return open()
+	if f, err = open(); err == nil {
+		return name, f, nil
+	}
+	// The old temp cannot be freed — delete-pending, or a scanner holding it —
+	// so the rewrite is staged under a name of its own and renamed into place.
+	name = fmt.Sprintf("%s.%d.part", path, time.Now().UnixNano())
+	f, err = os.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+	return name, f, err
 }
 
 // replaceFile renames tmp over path, replacing whatever is there.

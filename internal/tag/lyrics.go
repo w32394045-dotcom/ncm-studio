@@ -235,7 +235,7 @@ func setTags(path string, l *Lyrics, credit Credit, onProgress ProgressFunc) (er
 	head = head[:n]
 
 	tmp := path + ".part"
-	out, err := createTemp(tmp, fi.Mode().Perm())
+	tmp, out, err := createTemp(tmp, fi.Mode().Perm())
 	if err != nil {
 		return err
 	}
