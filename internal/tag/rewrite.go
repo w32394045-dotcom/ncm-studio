@@ -53,7 +53,7 @@ func SetCover(path string, cover []byte, mime string, onProgress ProgressFunc) e
 	head = head[:n]
 
 	tmp := path + ".part"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, fi.Mode().Perm())
+	out, err := createTemp(tmp, fi.Mode().Perm())
 	if err != nil {
 		return err
 	}

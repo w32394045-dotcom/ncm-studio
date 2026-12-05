@@ -806,3 +806,49 @@ func TestProcessFallsBackToTheSongCall(t *testing.T) {
 		t.Errorf("music id = %d, want the container's", info.MusicID)
 	}
 }
+
+// TestProcessReplacesAnUnwritableLeftoverTemp: a batch stopped mid-copy leaves a
+// ".part" behind, and on an exFAT volume that leftover can come back unreadable
+// or read-only — from then on every run on that track failed with "create
+// output: the file or directory is corrupted and unreadable", which no retry and
+// no setting could clear. The temp is the program's own, so the next run removes
+// it and writes again.
+func TestProcessReplacesAnUnwritableLeftoverTemp(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out")
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := writeNCM(t, dir, danzaName, coverArt(), flacPayload(), danzaMeta)
+	client := fakeLyricClient(t, &catalogue{})
+	opts := Options{OutputDir: out, Lyrics: LyricsOff, Client: client}
+
+	// The first run names the output; the file is then removed so the second run
+	// is a fresh decryption again.
+	first, err := Process(context.Background(), src, opts, nil)
+	if err != nil {
+		t.Fatalf("first Process: %v", err)
+	}
+	if err := os.Remove(first.OutputPath); err != nil {
+		t.Fatal(err)
+	}
+	stale := first.OutputPath + ".part"
+	if err := os.WriteFile(stale, []byte("half a track from a cancelled run"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stale, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(stale, 0o644) })
+
+	res, err := Process(context.Background(), src, opts, nil)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if _, err := os.Stat(res.OutputPath); err != nil {
+		t.Fatalf("no output was written: %v", err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Error("the leftover .part is still there")
+	}
+}

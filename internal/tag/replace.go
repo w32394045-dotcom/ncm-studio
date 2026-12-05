@@ -5,6 +5,33 @@ import (
 	"time"
 )
 
+// createTemp opens "<name>.part" for a rewrite, replacing a leftover one.
+//
+// Every writer here stages through that name, and a run that was stopped
+// mid-copy — the batch cancelled, the program closed, the machine off — can
+// leave one behind. On an exFAT volume a half-written file can come back
+// *unreadable* rather than merely stale: creating it again fails with "the file
+// or directory is corrupted and unreadable", and from then on every attempt on
+// that track fails the same way, forever, with nothing on the page that suggests
+// deleting a hidden file. The temp is this package's own and is never wanted
+// across runs, so the repair is to remove it and try once more — after dropping
+// a read-only attribute, which a half-written file can also carry.
+func createTemp(path string, perm os.FileMode) (*os.File, error) {
+	open := func() (*os.File, error) {
+		return os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+	}
+	f, err := open()
+	if err == nil {
+		return f, nil
+	}
+	if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
+		if chmodErr := os.Chmod(path, 0o666); chmodErr == nil {
+			_ = os.Remove(path)
+		}
+	}
+	return open()
+}
+
 // replaceFile renames tmp over path, replacing whatever is there.
 //
 // It exists because of one Windows rule: a file that is still open cannot be

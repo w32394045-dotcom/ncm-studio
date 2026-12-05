@@ -498,11 +498,33 @@ func resolveOutput(c *ncm.Container, srcPath, format string, opts Options) (path
 	}
 }
 
+// createOutput opens the staging file, replacing a leftover one.
+//
+// A run that was stopped mid-copy — the batch cancelled, the program closed, the
+// machine off — leaves "<name>.part" behind, and on an exFAT volume that
+// half-written file can come back *unreadable* rather than merely stale: every
+// later attempt fails with "the file or directory is corrupted and unreadable"
+// and the track can never be written again. The temp is this program's own and
+// never wanted across runs, so the repair is to remove it and try once more,
+// dropping a read-only attribute first if one came back with it.
+func createOutput(path string) (*os.File, error) {
+	f, err := os.Create(path)
+	if err == nil {
+		return f, nil
+	}
+	if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
+		if chmodErr := os.Chmod(path, 0o666); chmodErr == nil {
+			_ = os.Remove(path)
+		}
+	}
+	return os.Create(path)
+}
+
 // write streams the decrypted audio into a temporary file and renames it into
 // place, so an interrupted run never leaves a partial file looking complete.
 func write(ctx context.Context, c *ncm.Container, head []byte, res *Result, tags *tag.Tags, report func(Progress)) error {
 	tmp := res.OutputPath + ".part"
-	out, err := os.Create(tmp)
+	out, err := createOutput(tmp)
 	if err != nil {
 		return fmt.Errorf("create output: %w", err)
 	}
