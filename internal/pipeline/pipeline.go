@@ -157,6 +157,11 @@ func Process(ctx context.Context, srcPath string, opts Options, report func(Prog
 	// request cannot leave a half-written file behind.
 	tags := buildTags(c, pkg)
 	musicID := tags.MusicID
+	// releaseAmbiguous says the recording was agreed on but not the album: the
+	// same performance is on several releases and the container named none. The
+	// id and the lyrics are still worth writing; the release is not a guess this
+	// program makes. See the fillReleaseTags call below.
+	releaseAmbiguous := false
 	if opts.Lyrics.WantsLyrics() && opts.Client != nil {
 		notify(report, Progress{Stage: "lyrics"})
 		if musicID == 0 {
@@ -166,10 +171,11 @@ func Process(ctx context.Context, srcPath string, opts Options, report func(Prog
 			// matcher the backfill trusts; only a match it is sure of is used,
 			// because a guessed id would write the wrong artist and the wrong
 			// lyrics into a file whose owner cannot see that they are wrong.
-			id, warnings, limited := searchAndFill(ctx, opts.Client, tags, pkg, c, srcPath)
+			id, warnings, limited, ambiguous := searchAndFill(ctx, opts.Client, tags, pkg, c, srcPath)
 			if limited {
 				res.SearchLimited = true
 			}
+			releaseAmbiguous = ambiguous
 			musicID = id
 			res.Warnings = append(res.Warnings, warnings...)
 		}
@@ -204,7 +210,14 @@ func Process(ctx context.Context, srcPath string, opts Options, report func(Prog
 	// a lyric, so the lyric mode does not govern it: the user asked for these
 	// fields as conversion output, and the only thing that can rule them out is
 	// there being no client at all.
-	fillReleaseTags(ctx, opts.Client, tags)
+	//
+	// A release the matcher could not choose between is left alone on purpose:
+	// the same recording is on several albums, the container named none, and a
+	// guess here is what writes an edition the user does not own. Those files
+	// come back on the info page with their candidates, where the choice belongs.
+	if !releaseAmbiguous {
+		fillReleaseTags(ctx, opts.Client, tags)
+	}
 
 	if err := os.MkdirAll(opts.OutputDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create output directory: %w", err)
@@ -321,7 +334,7 @@ func displayName(meta *ncm.Meta, pkg lyric.Query, srcPath string) string {
 // lookup must not fail a conversion whose file is worth having. The tags it
 // does fill are only the empty ones — the same rule the file name fallback
 // follows — because the container's own metadata always wins.
-func searchAndFill(ctx context.Context, client *lyric.Client, tags *tag.Tags, pkg lyric.Query, c *ncm.Container, srcPath string) (int64, []string, bool) {
+func searchAndFill(ctx context.Context, client *lyric.Client, tags *tag.Tags, pkg lyric.Query, c *ncm.Container, srcPath string) (int64, []string, bool, bool) {
 	// The tags are the query when they say something, because they already
 	// combine the metadata with the file name; the name alone is the fallback
 	// for a file whose name parsed into nothing. A copy marker is dropped: it
@@ -331,7 +344,7 @@ func searchAndFill(ctx context.Context, client *lyric.Client, tags *tag.Tags, pk
 		q = pkg
 	}
 	if strings.TrimSpace(q.Title) == "" {
-		return 0, []string{"no song id, and nothing in the file name to search for"}, false
+		return 0, []string{"no song id, and nothing in the file name to search for"}, false, false
 	}
 
 	// A container without metadata has no duration either, so the length check
@@ -348,37 +361,40 @@ func searchAndFill(ctx context.Context, client *lyric.Client, tags *tag.Tags, pk
 		// and flagged so the page can retry this file once the cooldown lifts
 		// rather than treating it as a file that simply has no match.
 		limited := errors.Is(err, lyric.ErrSearchRateLimited)
-		return 0, []string{fmt.Sprintf("no song id; looking it up by name failed: %v", err)}, limited
+		return 0, []string{fmt.Sprintf("no song id; looking it up by name failed: %v", err)}, limited, false
 	}
 	d := lyric.Decide(q, cands, duration, lyric.LooksInstrumental(filepath.Base(srcPath), tags.Title))
 	if !d.Auto || !d.Found || d.Best.MusicID <= 0 {
-		return 0, []string{fmt.Sprintf("no song id; looked up by name and was not sure: %s", d.Reason)}, false
+		return 0, []string{fmt.Sprintf("no song id; looked up by name and was not sure: %s", d.Reason)}, false, false
 	}
 
 	tags.MusicID = d.Best.MusicID
-	// The album id is not one of the tags this fills — it is the key the album
-	// lookup below needs, and the search result is where the key is when the
-	// container did not name a release. The container's own id always wins.
-	if tags.AlbumID == 0 {
-		tags.AlbumID = d.Best.AlbumID
-	}
 	if tags.Title == "" {
 		tags.Title = d.Best.Name
 	}
 	if len(tags.Artists) == 0 {
 		tags.Artists = d.Best.Artists
 	}
+	if d.Tie {
+		// The recording was agreed on and only the release was not: two
+		// editions scored the same. The id is the recording and is worth
+		// writing; the album is one of two and choosing it here is a guess the
+		// user cannot see is wrong. It is left empty, and the info page offers
+		// the candidates instead — see releaseAmbiguous at the call site.
+		return d.Best.MusicID, []string{
+			"no song id; the recording is on two releases and the album was left for you to choose on the info page",
+		}, false, true
+	}
+	// The album id is not one of the tags this fills — it is the key the album
+	// lookup below needs, and the search result is where the key is when the
+	// container did not name a release. The container's own id always wins.
+	if tags.AlbumID == 0 {
+		tags.AlbumID = d.Best.AlbumID
+	}
 	if tags.Album == "" {
 		tags.Album = d.Best.Album
 	}
-	var warnings []string
-	if d.Tie {
-		// Not a failure: the recording was agreed on and only the release was
-		// ambiguous, so the first result named it. Said out loud because the
-		// album written here is one of two releases of the same recording.
-		warnings = append(warnings, "no song id; two releases of this recording scored the same, so the first search result was used")
-	}
-	return d.Best.MusicID, warnings, false
+	return d.Best.MusicID, nil, false, false
 }
 
 // fillReleaseTags fills the release's own description — the year it came out,

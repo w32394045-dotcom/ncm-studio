@@ -44,7 +44,7 @@ func TestCreditOnlyWritesOnlyTheMissingFields(t *testing.T) {
 		Title:   "Catalogue Song",
 		Artists: []string{"Catalogue Artist"},
 		Album:   "The Album",
-	}, nil)
+	}, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestCreditOnlyWritesOnlyTheMissingFields(t *testing.T) {
 		Title:   "Catalogue Song",
 		Artists: []string{"Catalogue Artist"},
 		Album:   "Only This",
-	}, []string{"album"})
+	}, []string{"album"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestCreditOnlyWritesOnlyTheMissingFields(t *testing.T) {
 	}
 
 	// Nothing missing among the requested fields: skipped, not rewritten.
-	res, err = writeCreditFields(after, tag.Credit{MusicID: 99, Album: "Only This"}, []string{"album"})
+	res, err = writeCreditFields(after, tag.Credit{MusicID: 99, Album: "Only This"}, []string{"album"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,5 +430,56 @@ func TestCreditOnlyLearnsTheReleaseFromTheSongCall(t *testing.T) {
 	}
 	if got := h.cat.songFetches(); len(got) != 1 {
 		t.Errorf("second run made a song request: %d total", len(got))
+	}
+}
+
+// TestCreditOverwriteReidentifiesAFileThatLooksComplete is the correction path
+// for a library tagged by an older tool: the file carries an id and an album,
+// they are wrong, and a batch that only fills gaps would never look at it again.
+// With overwrite the file is identified again from its tags and written over —
+// and a second pass over the corrected file costs no rewrite.
+func TestCreditOverwriteReidentifiesAFileThatLooksComplete(t *testing.T) {
+	h := newHarness(t, store.LyricsEmbed)
+	h.cat.search = searchReplyWithAlbum
+	h.cat.album = albumReply
+	proc := h.creditProcessor()
+
+	path := h.flac(t, "wrong-edition.flac", &tag.Tags{
+		Title:   "ひめごと*クライシスターズ(もみじver.)",
+		Artists: []string{"高野麻里佳", "石原夏織"},
+		Album:   "Some Other Edition",
+		MusicID: 42,
+		AlbumID: 43,
+	})
+	res := runWith(t, proc, &job.Item{ID: "a", Path: path, Name: filepath.Base(path), Force: true})
+	if res.State != job.Done {
+		t.Fatalf("state = %v (%s), want done", res.State, res.Reason)
+	}
+	after, err := tag.Inspect(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.MusicID != himegotoID {
+		t.Errorf("id = %d, want the catalogue's %d", after.MusicID, himegotoID)
+	}
+	if after.Album != "ひめごと*クライシスターズ" {
+		t.Errorf("album = %q, want the album the match names", after.Album)
+	}
+	if after.AlbumID != 18905 {
+		t.Errorf("album id = %d, want 18905", after.AlbumID)
+	}
+	// The file's own spelling of its name is not the batch's to correct.
+	if after.Title != "ひめごと*クライシスターズ(もみじver.)" {
+		t.Errorf("title = %q, want the file's own", after.Title)
+	}
+
+	// A second overwrite pass finds the same identity and writes nothing.
+	settled := fileBytes(t, path)
+	res = runWith(t, proc, &job.Item{ID: "a", Path: path, Name: filepath.Base(path), Force: true})
+	if res.State != job.Skipped {
+		t.Errorf("second pass = %v (%q), want skipped", res.State, res.Reason)
+	}
+	if !equalBytes(settled, fileBytes(t, path)) {
+		t.Error("a correct file was rewritten by an overwrite pass")
 	}
 }

@@ -137,6 +137,19 @@ node tools/check-static.cjs
   这条路的现实理由很硬：**老库 86 个文件里 0 个带 `NETEASE_ALBUM_ID`**——这一版之前从不写
   它——所以只按专辑 id 找的话，补信息页对老库一个字段也补不出来。`Song` 的答案也会缓存，
   而它查到的专辑 id 会随同一次写入进文件，于是同一张专辑的第二个文件走的是更便宜的专辑接口。
+- **同一段录音的多个发行版：不猜，交给人选。** `lyric.Decide` 给出 `Tie` 时（两张专辑
+  分数完全一样），补信息和补歌词两条路都返回 `job.Review` + 候选、一个字节都不写——
+  选哪张是用户的答案。`job.Match` 带 `albumId`，页面用它做“写到同一张专辑”。
+  人点了候选/专辑之后的写走 `tag.Credit.Replace`：**只有这条路径**会盖掉已有的 ID、专辑、
+  专辑 ID、年份、音轨、碟号、公司（歌名/歌手仍然只填空），因为那是人明确说的。
+  `internal/backfill/choice.go`：`ApplyChoice`（一个候选）、`ApplyAlbum`（一张专辑 + 按歌名/
+  时长找这首歌自己的轨道）、`Searcher.Suggest`（页面“换个关键词”）。
+- **「覆盖已写入的标签」**（`job.Item.Force` + `writeCreditFields(..., overwrite)`）：已经有
+  ID/专辑的文件会被重新认一次（Force 时忽略文件自己的 id 和专辑，按标签与文件名重搜），
+  再用 `Replace` 写；`identityDiffers` 保证身份没变的文件不会白复制一遍——老工具写错的
+  标签靠这一条修，而正常批次仍然只填空字段。
+- **转换时遇到 Tie 也不写发行版**：`pipeline` 只留 ID 和歌词、专辑留空（`releaseAmbiguous`），
+  文件回到补信息页由用户挑，转换不会再把某个乐章写到别的版本上。
 - **「补信息」页是独立的池和处理器模式，不是补歌词的开关。** `backfill.Options.CreditOnly`
   让现有处理器在匹配完就停：不取歌词、不写 `.lrc`。每项要写哪几项由 `job.Item.Fields`
   （`id`/`title`/`artist`/`album`/`year`/`track`/`disc`/`label`，空 = 全部）决定，
@@ -147,7 +160,8 @@ node tools/check-static.cjs
   留空——这四项永远不是失败一个文件的理由。`creditFields` 不裁剪 `AlbumID`：页面上没有
   这个勾选框，它是刚花一次请求换来的键，丢掉它下一轮就得再搜一次（`tag.applyCredit` 仍然
   只在文件没有时才写）。页面走 `/api/credit/state`、`/api/credit/start`、`/api/credit/cancel`，
-  事件在 `/api/stream` 上的 `m:"credit"`。
+  事件在 `/api/stream` 上的 `m:"credit"`。用户挑选之后走 `/api/credit/search`（只搜不写）、
+  `/api/credit/apply`（一个候选）、`/api/credit/album`（一批文件写到同一张专辑）。
 - **转换时也写这四项**：`pipeline.fillReleaseTags` 在写标签之前用同一个 `client.Album` 查一次
   （容器自己的 `AlbumID`，没有就用按名字搜到的），只填空着的字段，失败**不加 warning、
   不失败**——解密出来的音频才是用户要的东西，没有网络也得能转。它不看歌词模式：这些不是

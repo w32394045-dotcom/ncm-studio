@@ -638,7 +638,10 @@ dialog::backdrop{ background:rgba(15,23,42,.45); }
 .dlg-form{ display:flex; flex-direction:column; gap:14px; padding:20px; }
 .dlg-form h3{ font-size:16px; font-weight:650; }
 .dlg-body{ font-size:14px; color:var(--fg-soft); line-height:1.55; overflow-wrap:anywhere; }
-.dlg-actions{ display:flex; justify-content:flex-end; gap:8px; }
+/* Wrapping matters for the one dialog with more than two answers — the album
+   picker builds a button per release it found — where a single row would push
+   the last choices off the window. Two-button dialogs never needed the room. */
+.dlg-actions{ display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px; }
 
 /* ── Toasts ─────────────────────────────────────────────────────────────── */
 .toasts{
@@ -974,6 +977,9 @@ dialog.dlg-wide[open]{
   padding:2px 7px; border-radius:999px; background:var(--muted);
 }
 .cand-busy{ font-size:12.5px; color:var(--primary); font-weight:550; }
+/* "Search other words" sits under the candidate list and borrows the toolbar's
+   row-inline shape: a field and one button, the height of a candidate row. */
+.cand-search{ margin-top:2px; }
 
 /* ── Cover list ─────────────────────────────────────────────────────────── */
 .item[data-clickable="true"]{ cursor:pointer; }
@@ -1353,10 +1359,18 @@ dialog.dlg-wide[open]{
         <label class="check"><input type="checkbox" id="creditFieldLabel" checked disabled><span data-i18n="credit.fieldLabel"></span></label>
         <span class="spacer"></span>
         <label class="check"><input type="checkbox" id="creditAutoRetry" checked><span data-i18n="credit.autoRetry"></span></label>
+        <!-- Overwrite is for a library tagged by an older tool: complete but
+             wrong. It re-identifies a file that already carries an id, and only
+             rewrites the files whose identity actually changes. -->
+        <label class="check"><input type="checkbox" id="creditOverwrite" checked><span data-i18n="credit.overwrite"></span></label>
       </div>
 
       <div class="listhead">
         <span id="creditSummary"></span>
+        <!-- Appears when the selection holds a row the batch could not settle:
+             the albums its candidates name are the ones that can be written to
+             the whole selection. See updateCreditBar. -->
+        <button class="btn btn-sm" id="creditAlbum" type="button" hidden></button>
         <span class="spacer"></span>
         <button class="btn btn-sm btn-quiet" id="creditSelMissing" type="button" data-i18n="credit.selectMissing"></button>
         <button class="btn btn-sm btn-quiet" id="creditSelAll" type="button" data-i18n="source.selectAll"></button>
@@ -2432,6 +2446,7 @@ function setLang(lang, persist) {
   renderRunBar();
   renderDirCards();
   renderLyrics();
+  renderCredit();
   renderLRC();
   renderAI();
   renderAISettings();
@@ -4279,6 +4294,13 @@ const REASON_KEYS = {
   "artists do not match": "artists",
   "not enough agrees to be sure": "unsure",
   "another version scored the same": "tie",
+  // The tag batch's tie says the same thing in the matcher's newer words: the
+  // recording is certain and the release is not, so the row asks which one.
+  "the recording is on more than one release": "multipleReleases",
+  // What a chosen album leaves behind for a file whose own track it could not
+  // find there: untouched, and the row has to say so rather than keep offering
+  // a write that did not happen.
+  "left as it was": "leftAsWas",
   "lyrics are off for this file": "off",
   "this track has no lyrics": "noLyrics",
   "rate-limited": "rateLimited",
@@ -4299,12 +4321,25 @@ const REASON_KEYS = {
 // entry; everything else is a constant on the other side.
 const NO_KEY_REASON = "no API key is stored for ";
 
+// The tag page's chosen-album refusals carry the release's name inside the
+// sentence the server sends ("no confident match on <album>"), so they cannot
+// be table entries either. The row keeps the reason, so it is worth putting
+// into the page's language rather than leaving it in the backend's.
+const NO_MATCH_ON_REASON = "no confident match on ";
+const NOT_ON_ALBUM_REASON = " does not list this track";
+
 function reasonText(reason) {
   if (!reason) return "";
   const suffix = REASON_KEYS[reason];
   if (suffix) return t("reason." + suffix);
   if (reason.startsWith(NO_KEY_REASON)) {
     return t("reason.noKey", { provider: reason.slice(NO_KEY_REASON.length) });
+  }
+  if (reason.startsWith(NO_MATCH_ON_REASON)) {
+    return t("reason.noConfidentMatch", { album: reason.slice(NO_MATCH_ON_REASON.length) });
+  }
+  if (reason.endsWith(NOT_ON_ALBUM_REASON)) {
+    return t("reason.notOnAlbum", { album: reason.slice(0, -NOT_ON_ALBUM_REASON.length) });
   }
   return reason;
 }
@@ -4971,10 +5006,20 @@ const M = {
   jobs: new Map(),
   selected: new Set(),
   runPicked: new Set(),
+  // The candidates a manual keyword search returned, per file. Kept apart from
+  // jobs because the batch's answer is about the words it had, and the search
+  // is about the words the user typed; the row offers the newer one.
+  matches: new Map(),
+  // Paths with a search or a chosen write in flight, so a row cannot be asked
+  // twice at once and the list can say it is waiting.
+  busy: new Set(),
   running: false,
   batch: { total: 0, done: 0 },
   loaded: false,
   scanning: false,
+  // total is how many rows the last render put in the list, including a review
+  // row from a batch that ran in another folder; paintCreditEmpty reads it.
+  total: 0,
   // The rate-limit retry: a timer, the files it is waiting for, and how many
   // times it has tried. See scheduleCreditRetry.
   retryTimer: 0,
@@ -5052,9 +5097,9 @@ function creditSyncAllBox() {
 }
 
 function paintCreditEmpty() {
-  const waiting = M.scanning && M.items.length === 0;
+  const waiting = M.scanning && M.total === 0;
   $("creditScanning").hidden = !waiting;
-  $("creditEmpty").hidden = waiting || M.items.length > 0;
+  $("creditEmpty").hidden = waiting || M.total > 0;
 }
 
 async function scanCredit(keepSelection) {
@@ -5089,9 +5134,15 @@ async function scanCredit(keepSelection) {
     } else {
       M.selected = new Set(items.filter((e) => e.writable && creditMissing(e).length).map((e) => e.path));
     }
-    // The batch that wrote these rows is over: what the file carries now is the
-    // truth, and the old per-item verdict is not. See loadCreditState.
-    if (!M.running) M.jobs.clear();
+    // A scan re-reads the files, so a verdict from a batch that is over is
+    // history — a row settled days ago must not come back stamped with it.
+    // The exception is the work queue: a review row that carries candidates is
+    // a question the batch deliberately stopped to ask, and the rescan this
+    // page runs when a batch ends must not throw the answer away before it is
+    // given. See creditKeepsReview and loadCreditState.
+    if (!M.running) {
+      M.jobs.forEach((it, p) => { if (!creditKeepsReview(it)) M.jobs.delete(p); });
+    }
     renderCredit();
     updateCreditBar();
     if (!items.length) toast(t("credit.empty"));
@@ -5109,10 +5160,27 @@ function renderCredit() {
   const list = $("creditList");
   M.rows.clear();
   list.innerHTML = "";
-  for (const e of M.items) list.appendChild(creditRow(e));
-  list.hidden = M.items.length === 0;
-  updateCreditSummary();
+
+  // A batch may have touched files outside the folder on screen; its review
+  // rows stay, so a question waiting on a person cannot be lost by navigating
+  // away. Only a review row with candidates gets this: every other verdict is
+  // about the folder it came from and the file answers for itself.
+  const known = new Set(M.items.map((e) => e.path));
+  const extras = [];
+  M.jobs.forEach((it, p) => { if (!known.has(p) && creditKeepsReview(it)) extras.push(it); });
+
+  M.total = M.items.length + extras.length;
+  list.hidden = M.total === 0;
   paintCreditEmpty();
+
+  for (const e of M.items) list.appendChild(creditRow(e));
+  for (const it of extras) {
+    list.appendChild(creditRow({
+      path: it.path, name: it.name || baseName(it.path), size: 0, writable: true,
+    }));
+  }
+  updateCreditSummary();
+  updateCreditBar();
 }
 
 function creditRow(e) {
@@ -5147,7 +5215,15 @@ function creditRow(e) {
   const tags = document.createElement("span");
   tags.className = "item-state";
   sub.appendChild(tags);
-  main.append(nm, sub);
+
+  // The choice a review row is waiting on, drawn by patchCreditRow. It sits in
+  // the row like the lyrics page's list, because it is the same thing: a
+  // decision the catalogue would not make unasked.
+  const cands = document.createElement("div");
+  cands.className = "cands";
+  cands.hidden = true;
+
+  main.append(nm, sub, cands);
 
   const tail = document.createElement("div");
   tail.className = "item-tail";
@@ -5215,8 +5291,18 @@ function patchCreditRow(path) {
 
   const cb = li.querySelector(".item-check");
   cb.disabled = M.running || !e.writable;
+  cb.checked = M.selected.has(path);
+
+  // The same warm background the lyrics page gives a row that is waiting on a
+  // person: the queue has to be visible without reading every chip.
+  if (job && job.state === "review" && missing.length) li.dataset.review = "true";
+  else delete li.dataset.review;
 
   const chip = li.querySelector(".item-tail .chip");
+  // A repainted row must not inherit the last verdict's tooltip or cursor: the
+  // review branch below is the only one that has anything to add.
+  chip.title = "";
+  chip.style.cursor = "";
   if (job && !missing.length) {
     // Nothing is missing any more, so whatever the batch concluded is history.
     chip.hidden = false;
@@ -5230,13 +5316,11 @@ function patchCreditRow(path) {
     else if (job.state === "failed") { chip.className = "chip chip-err"; chip.textContent = job.error || t("state.failed"); }
     else if (job.state === "review") {
       // Not waiting in a queue: the batch is over and this file needs a person
-      // to pick between candidates. Saying "排队中" here made a finished batch
-      // look stuck forever. The chip goes to the page that can do the picking.
+      // to pick between the candidates drawn below. No link away — this page
+      // is where the choosing happens now; the chip is the row's marker.
       chip.className = "chip chip-warn";
       chip.textContent = t("state.review");
       chip.title = creditReasonText(job);
-      chip.style.cursor = "pointer";
-      chip.addEventListener("click", () => showTab("lyrics"));
     }
     else { chip.className = "chip"; chip.textContent = t("state.pending"); }
   } else if (!missing.length) {
@@ -5245,6 +5329,335 @@ function patchCreditRow(path) {
     chip.textContent = t("credit.complete");
   } else {
     chip.hidden = true;
+  }
+
+  renderCreditCandidates(li, path, missing.length > 0);
+}
+
+// creditKeepsReview is the one verdict that outlives the run that produced it:
+// a review row that carries candidates is the batch's work queue — a question
+// the matcher deliberately stopped to ask. Everything else the pool remembers
+// is about a batch that is over, and a scan or a reload must not resurrect it.
+// See scanCredit and loadCreditState.
+function creditKeepsReview(it) {
+  return !!it && it.state === "review" && (it.candidates || []).length > 0;
+}
+
+// creditCandidates is the list a row offers. The newer answer wins: a manual
+// search replaces the batch's list on screen without rewriting anything.
+function creditCandidates(path) {
+  const match = M.matches.get(path);
+  if (match) return match.candidates || [];
+  const job = M.jobs.get(path);
+  return (job && job.candidates) || [];
+}
+
+// renderCreditCandidates draws the choice a review row is waiting on: the
+// candidates as name · artists · album · duration with a button that writes
+// that one, and the keyword box that asks the catalogue again. It is the same
+// control the lyrics page draws, because it is the same decision; `open` is
+// whether the row still has something missing (see patchCreditRow).
+function renderCreditCandidates(li, path, open) {
+  const box = li.querySelector(".cands");
+  if (!box) return;
+  const job = M.jobs.get(path) || null;
+  const match = M.matches.get(path) || null;
+  const review = !!job && job.state === "review";
+  // A row the scan says is complete is not waiting for anything: a review
+  // verdict from a batch answered elsewhere is history, not a question.
+  if ((!review && !match) || !open) {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+
+  box.innerHTML = "";
+  box.hidden = false;
+
+  const head = document.createElement("div");
+  head.className = "cands-head";
+  const why = document.createElement("span");
+  // A manual search's own reason is about the words just typed; the batch's
+  // reason is shown only while that is still the only answer there is.
+  why.textContent = reasonText(match ? match.reason : (job && job.reason)) || t("state.review");
+  head.appendChild(why);
+  head.appendChild(document.createElement("span")).className = "spacer";
+  box.appendChild(head);
+
+  const busy = M.busy.has(path);
+  const cands = creditCandidates(path);
+  if (!cands.length) {
+    const none = document.createElement("span");
+    none.className = "secnote";
+    none.textContent = t("lyrics.noCandidates");
+    box.appendChild(none);
+  } else {
+    const best = match ? match.musicId : 0;
+    for (const c of cands) box.appendChild(buildCreditCandidate(path, c, best, busy));
+  }
+
+  // The way out when the list names nothing useful. Asking never writes, so
+  // this is safe at any time, and Enter is the whole interaction.
+  const row = document.createElement("div");
+  row.className = "row-inline cand-search";
+  const input = document.createElement("input");
+  input.className = "input";
+  input.type = "search";
+  input.spellcheck = false;
+  input.autocomplete = "off";
+  input.placeholder = t("credit.otherKeyword");
+  input.setAttribute("aria-label", t("credit.otherKeyword"));
+  input.value = (match && match.query) || "";
+  input.disabled = busy || M.running;
+  const go = document.createElement("button");
+  go.type = "button";
+  go.className = "btn btn-sm";
+  go.textContent = t("credit.searchKeyword");
+  go.disabled = busy || M.running;
+  const ask = () => searchCredit(path, input.value);
+  go.addEventListener("click", ask);
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") { ev.preventDefault(); ask(); }
+  });
+  row.append(input, go);
+  box.appendChild(row);
+}
+
+// buildCreditCandidate is one candidate as the button that writes it. The whole
+// candidate goes along: its id settles the write, and its names are what a file
+// that has none of its own gets named with.
+function buildCreditCandidate(path, c, best, busy) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "cand";
+  b.disabled = busy || M.running;
+
+  const main = document.createElement("span");
+  main.className = "cand-main";
+  const nm = document.createElement("span");
+  nm.className = "cand-name";
+  nm.textContent = c.name || String(c.musicId);
+  const sub = document.createElement("span");
+  sub.className = "cand-sub";
+  const secs = c.durationMs ? Math.round(c.durationMs / 1000) : 0;
+  sub.textContent = [
+    (c.artists || []).join(", "),
+    c.album,
+    secs ? Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0") : "",
+  ].filter(Boolean).join(" · ");
+  main.append(nm, sub);
+  b.appendChild(main);
+
+  const use = document.createElement("span");
+  use.className = "cand-score";
+  use.textContent = t("credit.useThis");
+  b.appendChild(use);
+
+  if (best && c.musicId === best) {
+    const tag = document.createElement("span");
+    tag.className = "cand-score";
+    tag.textContent = t("lyrics.bestMatch");
+    b.appendChild(tag);
+  }
+
+  b.title = t("lyrics.applyThis", { name: nm.textContent });
+  b.addEventListener("click", () => applyCredit(path, c));
+  return b;
+}
+
+// searchCredit asks the catalogue about words the user typed. The answer never
+// writes: it only replaces the list the row is offering.
+async function searchCredit(path, query) {
+  if (M.busy.has(path)) return;
+  const q = String(query || "").trim();
+  M.busy.add(path);
+  patchCreditRow(path);
+  try {
+    const res = await post("/api/credit/search", q ? { path: path, query: q } : { path: path });
+    M.matches.set(path, Object.assign({}, res, { query: q }));
+  } catch (err) {
+    toast(t("credit.searchFailed", { msg: err.message }), "err");
+  } finally {
+    M.busy.delete(path);
+    patchCreditRow(path);
+  }
+}
+
+// adoptCredit folds a chosen write's answer into the row and the scan's copy:
+// what came back is what the file now carries, so the chip can say 信息完整
+// without re-reading every file to learn it.
+function adoptCredit(path, credit, cand) {
+  credit = credit || {};
+  M.matches.delete(path);
+  const prev = M.jobs.get(path) || { id: path, path: path, name: baseName(path) };
+  const job = Object.assign({}, prev, { state: "done", reason: "", candidates: null, error: "" });
+  const musicId = credit.musicId || (cand && cand.musicId) || 0;
+  if (musicId) job.musicId = musicId;
+  if (credit.album) job.creditAlbum = credit.album;
+  if (credit.year) job.creditYear = credit.year;
+  if (credit.track) job.creditTrack = credit.track;
+  if (credit.disc) job.creditDisc = credit.disc;
+  if (credit.label) job.creditLabel = credit.label;
+  M.jobs.set(path, job);
+
+  const e = M.byPath.get(path);
+  if (e) {
+    if (musicId) e.musicId = musicId;
+    if (credit.albumId) e.albumId = credit.albumId;
+    else if (cand && cand.albumId) e.albumId = cand.albumId;
+    if (credit.album) e.album = credit.album;
+    else if (cand && cand.album) e.album = cand.album;
+    if (credit.year) e.year = credit.year;
+    if (credit.track) e.track = credit.track;
+    if (credit.disc) e.disc = credit.disc;
+    if (credit.label) e.label = credit.label;
+    // The writer fills title and artists only where the file has none; the
+    // candidate's names are what an unknown file is called from now on.
+    if (cand) {
+      if (cand.name && !String(e.title || "").trim()) e.title = cand.name;
+      if ((cand.artists || []).length && !(e.artists || []).length) e.artists = cand.artists;
+    }
+  }
+  M.selected.delete(path);
+}
+
+// applyCredit writes one candidate the user picked. The server records the
+// decision on the batch's own row too, so another tab sees it settled; the row
+// is patched here as well because a file can be picked outside any batch.
+async function applyCredit(path, c) {
+  if (M.busy.has(path) || !c || !c.musicId) return;
+  M.busy.add(path);
+  patchCreditRow(path);
+  try {
+    const out = await post("/api/credit/apply", { path: path, musicId: c.musicId });
+    adoptCredit(path, out.credit || {}, c);
+    updateCreditSummary();
+    updateCreditBar();
+    toast(t("credit.applied", { name: baseName(path) }));
+  } catch (err) {
+    toast(t("credit.applyFailed", { msg: err.message }), "err");
+  } finally {
+    M.busy.delete(path);
+    patchCreditRow(path);
+  }
+}
+
+// creditCandidateOn finds a row's own candidate for the album it was just
+// written to: the answer carries what was written, but the names that let a
+// row say 信息完整 are on the candidate that named the album.
+function creditCandidateOn(cands, choice) {
+  const norm = (s) => String(s || "").trim().toLowerCase();
+  for (const c of cands || []) {
+    if (choice.albumId && c.albumId === choice.albumId) return c;
+    if (!choice.albumId && norm(c.album) === norm(choice.album)) return c;
+  }
+  return null;
+}
+
+// creditSelectionCandidates is the selected rows that have a choice to offer.
+// The album action appears on the strength of these and is built from them.
+function creditSelectionCandidates() {
+  const rows = [];
+  M.selected.forEach((path) => {
+    const candidates = creditCandidates(path);
+    if (candidates.length) rows.push({ path: path, candidates: candidates });
+  });
+  return rows;
+}
+
+// creditAlbumChoices is the albums those rows' candidates name, deduped by id
+// (or by name when they carry no id) with how many of the selected rows name
+// each one. A row counts once per album, so a row offering three pressings of
+// one release does not outvote three rows offering it once each.
+function creditAlbumChoices(rows) {
+  const out = new Map();
+  for (const row of rows) {
+    const seen = new Set();
+    for (const c of row.candidates) {
+      const name = String((c && c.album) || "").trim();
+      const albumId = Number(c && c.albumId) || 0;
+      if (!name && !albumId) continue;
+      const key = albumId ? "id:" + albumId : "name:" + name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      let a = out.get(key);
+      if (!a) { a = { album: name, albumId: albumId, count: 0 }; out.set(key, a); }
+      if (!a.album && name) a.album = name;
+      if (!a.albumId && albumId) a.albumId = albumId;
+      a.count++;
+    }
+  }
+  return [...out.values()].sort((x, y) => y.count - x.count || x.album.localeCompare(y.album));
+}
+
+// mergeCreditSelection asks which one album the selection is, once, and writes
+// it to every selected file — each file finds its own track on that album, so
+// a folder of movements gets its own numbers rather than one identity.
+async function mergeCreditSelection() {
+  const rows = creditSelectionCandidates();
+  const albums = creditAlbumChoices(rows);
+  if (!albums.length) return;
+  const picked = await openDialog({
+    title: t("credit.albumTitle", { n: M.selected.size }),
+    body: t("credit.albumBody", { n: albums.length }),
+    choices: albums.map((a) => ({
+      label: (a.album || "ID " + a.albumId) + " · " + a.count,
+      value: a,
+    })),
+  });
+  if (!picked || picked === true) return;
+  await applyCreditAlbum(picked, Array.from(M.selected), rows);
+}
+
+// applyCreditAlbum writes the chosen album to the whole selection and folds
+// every per-file answer back into its row: a file the server could place shows
+// 信息完整, and one it could not keeps its candidates and says why, so the next
+// album is still one click away.
+async function applyCreditAlbum(choice, paths, rows) {
+  const candsFor = new Map();
+  for (const row of rows) candsFor.set(row.path, row.candidates);
+  // The rows as they were before the write: a failed item must not lose the
+  // list it was offering when the server's own "left as it was" event lands.
+  const snap = new Map();
+  paths.forEach((p) => { const j = M.jobs.get(p); if (j) snap.set(p, Object.assign({}, j)); });
+
+  $("creditAlbum").disabled = true;
+  let ok = 0, fail = 0;
+  try {
+    const r = await post("/api/credit/album", {
+      paths: paths,
+      albumId: choice.albumId || 0,
+      album: choice.album || "",
+    });
+    for (const it of r.items || []) {
+      if (it.ok && it.credit) {
+        adoptCredit(it.path, it.credit, creditCandidateOn(candsFor.get(it.path), choice));
+        ok++;
+      } else {
+        fail++;
+        const prev = snap.get(it.path) || M.jobs.get(it.path) ||
+          { id: it.path, path: it.path, name: baseName(it.path) };
+        M.jobs.set(it.path, Object.assign({}, prev, {
+          state: "review",
+          reason: it.reason || "",
+          candidates: prev.candidates || candsFor.get(it.path) || null,
+        }));
+        if (it.reason) toast(t("credit.albumFailed", { name: baseName(it.path), msg: it.reason }), "err");
+      }
+      patchCreditRow(it.path);
+    }
+    // A summary only when something was written: a failure-only answer is
+    // already one toast per file, and those name the reason each time.
+    if (ok) {
+      toast(t("credit.albumDone", { album: choice.album || "ID " + choice.albumId, ok: ok }), fail ? "warn" : "ok");
+    } else if (!fail) {
+      toast(t("credit.albumDone", { album: choice.album || "ID " + choice.albumId, ok: 0 }), "warn");
+    }
+  } catch (err) {
+    toast(t("credit.applyFailed", { msg: err.message }), "err");
+  } finally {
+    updateCreditSummary();
+    updateCreditBar();
   }
 }
 
@@ -5266,6 +5679,17 @@ function updateCreditBar() {
   $("creditSelAll").disabled = M.running;
   $("creditSelNone").disabled = M.running;
   $("creditSelMissing").disabled = M.running;
+
+  // The album action belongs to the selection and to the candidates in it: no
+  // candidate, no albums to offer. The number is the whole selection, because
+  // that is what the write covers — every file finds its own track on the
+  // album, not the one a single candidate names.
+  const album = $("creditAlbum");
+  const choices = M.running ? [] : creditAlbumChoices(creditSelectionCandidates());
+  album.hidden = choices.length === 0;
+  album.disabled = M.running;
+  if (choices.length) album.textContent = t("credit.albumAction", { n: sel });
+
   if (M.running) {
     const total = M.batch.total || sel;
     $("creditCount").textContent = M.batch.done + " / " + total;
@@ -5292,7 +5716,11 @@ async function startCredit(paths) {
   if (fields === null) { toast(t("credit.noField"), "err"); return; }
   $("creditStart").disabled = true;
   try {
-    const r = await post("/api/credit/start", { paths: list, fields: fields });
+    const r = await post("/api/credit/start", {
+      paths: list,
+      fields: fields,
+      overwrite: $("creditOverwrite").checked,
+    });
     toast(t("credit.started", { n: r.queued }));
   } catch (err) {
     toast(t("run.startFailed", { msg: err.message }), "err");
@@ -5393,8 +5821,13 @@ function finishCredit() {
 
 function handleCreditEvent(evt) {
   if (evt.kind === "item" && evt.item) {
-    M.jobs.set(evt.item.path, evt.item);
-    patchCreditRow(evt.item.path);
+    const it = evt.item;
+    // A settled row's answer supersedes the list a manual search left behind;
+    // a new review keeps whatever the user last asked for.
+    if (it.state !== "review") M.matches.delete(it.path);
+    M.jobs.set(it.path, it);
+    patchCreditRow(it.path);
+    updateCreditBar();
     return;
   }
   if (evt.kind === "batch") {
@@ -5416,16 +5849,21 @@ async function loadCreditState() {
   try {
     const st = await api("/api/credit/state");
     // Only a batch that is still running describes the files *now*. The pool
-    // keeps the last batch for ever, and a row it settled days ago — a review
-    // the user resolved on the lyrics page, say — would otherwise come back
-    // stamped with that old verdict on every reload. Outside a run the row is
-    // drawn from the file, which is the only thing that knows what changed.
-    if (st.running) {
-      (st.items || []).forEach((it) => M.jobs.set(it.path, it));
-    }
+    // keeps the last batch for ever, and a row it settled days ago would
+    // otherwise come back stamped with that old verdict on every reload.
+    // Outside a run the row is drawn from the file — except the work queue: a
+    // review row with candidates is a question waiting on a person, and the
+    // reload must not be able to lose it. See creditKeepsReview.
+    let adopted = false;
+    (st.items || []).forEach((it) => {
+      if (st.running || creditKeepsReview(it)) { M.jobs.set(it.path, it); adopted = true; }
+    });
     M.running = !!st.running;
     M.batch.total = (st.items || []).length;
     M.batch.done = (st.items || []).filter((it) => it.state !== "pending" && it.state !== "running").length;
+    // The rows were painted by the scan before this answer arrived, so the
+    // candidate lists they now need are drawn again here.
+    if (adopted && !st.running) { renderCredit(); updateCreditBar(); }
   } catch (_) {}
 }
 
@@ -5464,6 +5902,7 @@ $("creditSelMissing").addEventListener("click", () => {
 });
 $("creditStart").addEventListener("click", () => startCredit());
 $("creditStop").addEventListener("click", stopCredit);
+$("creditAlbum").addEventListener("click", mergeCreditSelection);
 
 /* ── .lrc page ──────────────────────────────────────────────────────────── */
 // The .lrc page never fetches anything: it moves lyrics between a file's tags

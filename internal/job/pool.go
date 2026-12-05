@@ -29,7 +29,11 @@ const (
 // shape rather than the matcher's own type: this package stays free of
 // internal imports so it can be the shared vocabulary for every kind of job.
 type Match struct {
-	MusicID    int64    `json:"musicId"`
+	MusicID int64 `json:"musicId"`
+	// AlbumID is the release the candidate sits on. The shape of a recording
+	// is the same on every edition; which edition a library holds is the
+	// person's answer to give, so the page needs the id to offer it.
+	AlbumID    int64    `json:"albumId,omitempty"`
 	Name       string   `json:"name"`
 	Artists    []string `json:"artists,omitempty"`
 	Album      string   `json:"album,omitempty"`
@@ -81,6 +85,22 @@ type Item struct {
 	// every box, and the writer must not exceed it: a file whose only gap is
 	// its album must not have its id rewritten to say so.
 	Fields []string `json:"fields,omitempty"`
+
+	// AlbumHint is the release the page derived from this file's neighbours in
+	// the same folder: the album the other files around it say they are from.
+	// A file whose own tags name no album is searched against that release
+	// instead of against whatever the catalogue's ranking offers first — the
+	// same recording exists on several editions, and the folder is the only
+	// evidence of which one this library holds. The hint is a search key, not a
+	// tag: what gets written is what the catalogue answered.
+	AlbumHint string `json:"albumHint,omitempty"`
+
+	// AlbumUnify asks the batch to move this file onto AlbumHint even though it
+	// already carries an album. A folder is one album; when its files disagree
+	// about which edition they are from, the page asks the user once, and this
+	// is that answer for the files that disagreed. It is the one case where a
+	// batch may replace a value the file already has.
+	AlbumUnify bool `json:"albumUnify,omitempty"`
 
 	State  State  `json:"state"`
 	Stage  string `json:"stage,omitempty"`

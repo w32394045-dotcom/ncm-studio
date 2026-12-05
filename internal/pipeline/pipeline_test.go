@@ -466,13 +466,14 @@ func TestProcessDoesNotGuessWhenTheNameSearchIsUnsure(t *testing.T) {
 	}
 }
 
-// TestProcessSettlesATieOnTheFirstSearchResult covers the album that used to
-// arrive half tagged: the same recording is on the original album and on a
-// reissue, both scored alike, and the old rule refused the match — so those
-// tracks got no id and no album while the rest of the album did. The recording
-// is not in doubt, only which release to name, and the catalogue's own ordering
-// decides; the file says so in its warnings.
-func TestProcessSettlesATieOnTheFirstSearchResult(t *testing.T) {
+// TestProcessKeepsTheRecordingAndLeavesTheReleaseOnATie covers the case that
+// used to arrive wrong: the same recording is on the original album and on a
+// reissue, both scored alike, and the catalogue's first result named one of them
+// — which wrote an edition the library might not hold. The recording is not in
+// doubt and its id and lyrics are kept; the album is one of two, and choosing it
+// here is a guess the user cannot see is wrong. It is left empty so the info
+// page can offer the candidates.
+func TestProcessKeepsTheRecordingAndLeavesTheReleaseOnATie(t *testing.T) {
 	const tieReply = `{"code":200,"result":{"songCount":2,"songs":[
 	 {"id":1461530,"name":"The Four Seasons, Violin Concerto in E Major, Op. 8 No. 1, RV 269 SpringI. Allegro",
 	  "artists":[{"name":"Anne-Sophie Mutter"},{"name":"Herbert von Karajan"}],
@@ -505,12 +506,12 @@ func TestProcessSettlesATieOnTheFirstSearchResult(t *testing.T) {
 	}
 	told := false
 	for _, w := range res.Warnings {
-		if strings.Contains(w, "two releases") {
+		if strings.Contains(w, "left for you to choose") {
 			told = true
 		}
 	}
 	if !told {
-		t.Errorf("warnings = %v, want the tie said out loud", res.Warnings)
+		t.Errorf("warnings = %v, want the release said to be the user's choice", res.Warnings)
 	}
 
 	info, err := tag.Inspect(res.OutputPath)
@@ -520,8 +521,15 @@ func TestProcessSettlesATieOnTheFirstSearchResult(t *testing.T) {
 	if info.MusicID != 1461530 {
 		t.Errorf("id in file = %d, want the settled one", info.MusicID)
 	}
-	if info.Album != "Vivaldi: Die vier Jahreszeiten" {
-		t.Errorf("album = %q, want the first-ranked release's", info.Album)
+	if info.Album != "" {
+		t.Errorf("album = %q, want it left for the user to choose", info.Album)
+	}
+	if info.AlbumID != 0 {
+		t.Errorf("album id = %d, want it left unset too", info.AlbumID)
+	}
+	// The recording itself was agreed on: its id and its lyrics are in the file.
+	if !info.HasLyrics() {
+		t.Error("the agreed recording's lyrics were not embedded")
 	}
 }
 

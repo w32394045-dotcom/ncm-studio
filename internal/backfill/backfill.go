@@ -78,8 +78,8 @@ func Processor(opts Options) job.Processor {
 		if ok {
 			return cands
 		}
-		keyword := strings.TrimSpace(strings.Join(append([]string{album}, q.Artists...), " "))
-		list, err := client.Search(ctx, keyword, 50)
+		keyword := albumKeyword(album, q.Artists)
+		list, err := client.Search(ctx, keyword, albumSearchLimit)
 		if err != nil {
 			return nil
 		}
@@ -127,9 +127,16 @@ func Processor(opts Options) job.Processor {
 		musicID := info.MusicID
 		credit := tag.Credit{MusicID: musicID}
 		var ranked []job.Match
-		// tie records that the match was settled by the catalogue's ordering
-		// rather than by a unique result; see lyric.Decide.
-		tie := false
+		// A file the user asked to overwrite is identified again from its tags
+		// and its name, id and album included. An id says which recording the
+		// file was once matched to, and a match made by an older build — the
+		// wrong edition of a work that has several — is exactly what this is
+		// for. Nothing is written unless the new match is confident.
+		force := opts.CreditOnly && it.Force
+		if force {
+			musicID = 0
+			credit = tag.Credit{}
+		}
 		needNames := !named(info) || (opts.CreditOnly && strings.TrimSpace(info.Album) == "")
 		if musicID > 0 && needNames {
 			// The id says which track this is, but the file does not carry the
@@ -167,11 +174,24 @@ func Processor(opts Options) job.Processor {
 			// endpoint matches album names too, so one request can answer every
 			// file on it. Only the tag page asks for this: its batches are whole
 			// folders and it is the page that ran into the rate limit.
-			if opts.CreditOnly && strings.TrimSpace(info.Album) != "" && len(info.Artists) > 0 {
+			if opts.CreditOnly && !force && strings.TrimSpace(info.Album) != "" && len(info.Artists) > 0 {
 				if pool := albumSearch(ctx, client, q); len(pool) > 0 {
-					if d := lyric.Decide(q, pool, info.Duration, instrumentalFor(it, info)); d.Found && d.Auto {
-						musicID, tie = d.Best.MusicID, d.Tie
-						ranked = rank(q, pool, info.Duration)
+					d := lyric.Decide(q, pool, info.Duration, instrumentalFor(it, info))
+					ranked = rank(q, pool, info.Duration)
+					if d.Found && d.Tie {
+						// The recording is agreed on and the release is not:
+						// two editions scored the same, and the album in the
+						// file does not settle which one this library holds.
+						// Nothing is written; see the tie case below.
+						return job.Result{
+							State:      job.Review,
+							Reason:     tieReason,
+							MusicID:    d.Best.MusicID,
+							Candidates: ranked,
+						}, nil
+					}
+					if d.Found && d.Auto {
+						musicID = d.Best.MusicID
 						credit = tag.Credit{
 							MusicID: musicID,
 							AlbumID: d.Best.AlbumID,
@@ -210,6 +230,21 @@ func Processor(opts Options) job.Processor {
 						Candidates: ranked,
 					}, nil
 				}
+				if d.Tie {
+					// Two releases of the same recording scored exactly alike.
+					// The catalogue's ordering used to decide between them,
+					// which is how one file of an album ended up on a different
+					// edition from the rest. The recording is not in doubt, so
+					// the row stops with the candidates rather than writing
+					// either one: the choice, and with it the id and the album,
+					// is the user's to make.
+					return job.Result{
+						State:      job.Review,
+						Reason:     tieReason,
+						MusicID:    d.Best.MusicID,
+						Candidates: ranked,
+					}, nil
+				}
 				if !d.Auto {
 					// Everything needed to answer is carried back on the item, so
 					// the user's decision costs no second search.
@@ -221,7 +256,6 @@ func Processor(opts Options) job.Processor {
 					}, nil
 				}
 				musicID = d.Best.MusicID
-				tie = d.Tie
 				credit = tag.Credit{
 					MusicID: musicID,
 					AlbumID: d.Best.AlbumID,
@@ -242,7 +276,7 @@ func Processor(opts Options) job.Processor {
 			// Nothing missing among the fields the batch may write means there
 			// is nothing to do, and no album request is worth spending on it.
 			// That is what keeps a second pass over a finished folder free.
-			if !creditWantedMissing(info, it.Fields) {
+			if !force && !creditWantedMissing(info, it.Fields) {
 				return job.Result{State: job.Skipped, Reason: "already tagged"}, nil
 			}
 			// The release's own description — the year, the label and this
@@ -254,7 +288,7 @@ func Processor(opts Options) job.Processor {
 			if wantsCatalogue(it.Fields) {
 				credit = creditFromAlbum(ctx, client, info, credit)
 			}
-			return writeCreditFields(info, credit, it.Fields)
+			return writeCreditFields(info, credit, it.Fields, force)
 		}
 
 		report("lyrics", 0, 0)
@@ -284,20 +318,20 @@ func Processor(opts Options) job.Processor {
 			Candidates: ranked,
 			Warnings:   out.Warnings,
 		}
-		switch {
-		case out.Lyrics == "none":
+		if out.Lyrics == "none" {
 			// Said in the row's own words: the track is known and the catalogue
 			// has no lyrics for it, which is an answer rather than a failure.
 			res.Reason = "this track has no lyrics"
-		case tie:
-			// Two releases of the same recording scored alike and the catalogue's
-			// first result named the release. Said out loud because the album and
-			// the id written here are one of the two.
-			res.Reason = "another version scored the same"
 		}
 		return res, nil
 	}
 }
+
+// tieReason is the item reason for a row whose recording the catalogue matched
+// on more than one release. A tie is not a match to write: the recording is not
+// in doubt and the edition is, so the choice belongs to the user and the row
+// offers the candidates.
+const tieReason = "the recording is on more than one release"
 
 // rateLimitedReason is the item reason for a row the catalogue would not answer
 // for. The pages translate it; the string is what travels on the event.
@@ -372,7 +406,9 @@ func writeCredit(info *tag.AudioInfo, credit tag.Credit, mode store.LyricsMode, 
 		// audio file alone leaves it alone here too.
 		return out, nil
 	}
-	if info.MusicID == credit.MusicID && !credit.Fills(info) {
+	if info.MusicID == credit.MusicID && !credit.Fills(info) && !credit.Replace {
+		// A Replace credit is the user's own decision about the file, so it is
+		// written even where nothing is missing; see Credit.Replace.
 		return out, nil
 	}
 	if err := tag.SetCredit(info.Path, credit, onProgress); err != nil {
@@ -391,11 +427,19 @@ func writeCredit(info *tag.AudioInfo, credit tag.Credit, mode store.LyricsMode, 
 // the identity without the others (a file that only lacks its album must not
 // have its id rewritten to say so). A field the file already carries is never
 // touched — the same rule every other write here follows.
-func writeCreditFields(info *tag.AudioInfo, credit tag.Credit, fields []string) (job.Result, error) {
-	if !creditWantedMissing(info, fields) {
+//
+// overwrite is the one exception, and it is the user's: a library tagged by an
+// older tool can be wrong in ways that look complete, so the page can ask for
+// the identity to be written again. Even then nothing is rewritten unless the
+// new identity actually differs from the file's — a correct file costs no copy.
+func writeCreditFields(info *tag.AudioInfo, credit tag.Credit, fields []string, overwrite bool) (job.Result, error) {
+	if !overwrite && !creditWantedMissing(info, fields) {
 		return job.Result{State: job.Skipped, Reason: "already tagged"}, nil
 	}
 	want := creditFields(credit, fields)
+	if overwrite {
+		want.Replace = true
+	}
 	// A credit that carries nothing the writers would accept is not worth the
 	// rewrite. Asking Fills about an empty file is the tag package's own answer
 	// to "would this write anything?": it applies the same range and emptiness
@@ -405,7 +449,11 @@ func writeCreditFields(info *tag.AudioInfo, credit tag.Credit, fields []string) 
 	if want.MusicID <= 0 && !want.Fills(&tag.AudioInfo{}) {
 		return job.Result{State: job.Skipped, Reason: "nothing to write for this file"}, nil
 	}
-	if !want.Fills(info) && !(want.MusicID > 0 && info.MusicID == 0) {
+	if overwrite {
+		if !identityDiffers(want, info) {
+			return job.Result{State: job.Skipped, Reason: "already tagged"}, nil
+		}
+	} else if !want.Fills(info) && !(want.MusicID > 0 && info.MusicID == 0) {
 		return job.Result{State: job.Skipped, Reason: "already tagged"}, nil
 	}
 	if err := tag.SetCredit(info.Path, want, nil); err != nil {
@@ -425,6 +473,34 @@ func writeCreditFields(info *tag.AudioInfo, credit tag.Credit, fields []string) 
 		CreditDisc:    want.Disc,
 		CreditLabel:   want.Label,
 	}, nil
+}
+
+// identityDiffers reports whether writing this credit would change the file.
+//
+// It is only asked of an overwrite, and it is what keeps "write it again" from
+// meaning "copy every file again": a file whose identity is already the one the
+// match produced is left untouched, and only the ones that were wrong pay for a
+// rewrite.
+func identityDiffers(c tag.Credit, info *tag.AudioInfo) bool {
+	if c.MusicID != info.MusicID || c.AlbumID != info.AlbumID {
+		return true
+	}
+	if c.Album != "" && foldName(c.Album) != foldName(info.Album) {
+		return true
+	}
+	if c.Year != 0 && c.Year != info.Year {
+		return true
+	}
+	if c.Track != 0 && c.Track != info.Track {
+		return true
+	}
+	if c.Disc != 0 && c.Disc != info.Disc {
+		return true
+	}
+	if c.Label != "" && foldName(c.Label) != foldName(info.Label) {
+		return true
+	}
+	return false
 }
 
 // creditFromAlbum fills in the release's own description from the album the
@@ -622,7 +698,11 @@ func ApplyTimelines(info *tag.AudioInfo, credit tag.Credit, want tag.Lyrics, mod
 	// is, and writing that tag is what makes the next pass free — as is a name
 	// the file does not have, which is the one thing a player needs before it
 	// will show the lyrics at all.
-	if m.WantsEmbed() && !(info.Lyrics.Equal(want) && info.MusicID == musicID && !credit.Fills(info)) {
+	//
+	// A Replace credit is the user's decision about the release, so it is
+	// written as given even when the file already says the same words; see
+	// Credit.Replace.
+	if m.WantsEmbed() && !(info.Lyrics.Equal(want) && info.MusicID == musicID && !credit.Fills(info) && !credit.Replace) {
 		if err := tag.SetLyrics(info.Path, want, credit, onProgress); err != nil {
 			return nil, fmt.Errorf("write lyrics: %w", err)
 		}
@@ -729,7 +809,28 @@ type Suggestion struct {
 // themselves gets the same list the matcher saw. A song the batch already
 // resolved is answered from the pool it left behind, at no request.
 func (s *Searcher) Match(ctx context.Context, client *lyric.Client, info *tag.AudioInfo, name string) (Suggestion, error) {
+	return s.Suggest(ctx, client, info, name, "")
+}
+
+// Suggest searches for one file with the query given, rather than the one the
+// file's tags would build.
+//
+// It is what the "fill in the tags" page's "search other keywords" box calls:
+// the user types the string, and the same pool, the same disk cache and the same
+// ranking answer it, so a search made by hand costs no request the next time the
+// batch asks about the same song. An empty query means "build it from the tags",
+// which is exactly Match.
+//
+// A custom query is the title; the file's artist credit stays beside it, because
+// the catalogue's index expects a credit with a title and a bare title returns
+// every cover of the song. A user who wants the artists out of the way types a
+// query the matcher still finds, and the next attempt is where that is answered:
+// nothing here drops evidence on its own.
+func (s *Searcher) Suggest(ctx context.Context, client *lyric.Client, info *tag.AudioInfo, name, query string) (Suggestion, error) {
 	q := queryFor(info, name)
+	if custom := strings.TrimSpace(query); custom != "" {
+		q = lyric.Query{Title: custom, Artists: info.Artists}
+	}
 	if strings.TrimSpace(q.Title) == "" {
 		return Suggestion{Reason: "nothing in the name or tags to search for"}, nil
 	}
@@ -766,6 +867,7 @@ func rank(q lyric.Query, cands []lyric.Candidate, dur time.Duration) []job.Match
 	for _, s := range scored {
 		out = append(out, job.Match{
 			MusicID:    s.MusicID,
+			AlbumID:    s.AlbumID,
 			Name:       s.Name,
 			Artists:    s.Artists,
 			Album:      s.Album,

@@ -193,6 +193,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/credit/start", s.handleCreditStart)
 	mux.HandleFunc("POST /api/credit/cancel", s.handleCreditCancel)
 
+	// The page's own half of a batch it could not settle: search again, write
+	// the candidate a person picked, and write a whole selection onto one
+	// album. See internal/web/credit.go.
+	mux.HandleFunc("POST /api/credit/search", s.handleCreditSearch)
+	mux.HandleFunc("POST /api/credit/apply", s.handleCreditApply)
+	mux.HandleFunc("POST /api/credit/album", s.handleCreditAlbum)
+
 	// The optional NetEase login, from the settings page: a session cookie that
 	// raises the search allowance. Never sent back to the page, only whether it
 	// is set.
