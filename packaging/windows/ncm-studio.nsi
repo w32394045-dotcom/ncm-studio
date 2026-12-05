@@ -1,4 +1,4 @@
-﻿; Windows installer for NCM Studio.
+; Windows installer for NCM Studio.
 ;
 ; Compiled by makensis on Linux — the release builds every artifact on an
 ; ubuntu runner — so this stays inside plain NSIS 3 + MUI2: no plugins, no
@@ -139,8 +139,10 @@ Section "NCM Studio（必需）" SEC_APP
   File /oname=ncm-studio.exe "${SRCEXE}"
   ; The Chinese quick-start, the same file the portable zip ships.
   File /oname=说明.txt "README-zh.txt"
-  ; The project readme rides along for the download-only users.
+  ; The project readme rides along for the download-only users: the English one
+  ; is the default, the Chinese one sits next to it.
   File /oname=README.md "../../README.md"
+  File /oname=README.zh.md "../../README.zh.md"
 
   ; Where the app records itself, for upgrades and for the uninstaller.
   WriteRegStr HKCU "${APP_KEY}" "InstallDir" "$INSTDIR"
@@ -220,6 +222,7 @@ uninst_keep_data:
   Delete "$INSTDIR\ncm-studio.exe"
   Delete "$INSTDIR\说明.txt"
   Delete "$INSTDIR\README.md"
+  Delete "$INSTDIR\README.zh.md"
   Delete "$INSTDIR\uninstall.exe"
 
   ; The install directory goes only if nothing is left in it, which is exactly

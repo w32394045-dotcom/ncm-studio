@@ -1,311 +1,427 @@
 # NCM Studio
 
-网易云音乐 `.ncm` 解密工具，Go 单文件二进制，自带网页界面。
+[English](README.md) | [中文](README.zh.md)
 
-解密音频的同时会把歌词抓下来、**直接写进音乐文件本身**（FLAC 写 Vorbis comment，
-MP3 写 ID3v2），并可选生成同名 `.lrc`。
+A decryptor for NetEase Cloud Music `.ncm` files: a single Go binary with a built-in web UI.
 
-## 编译
+While decrypting, it also fetches the lyrics and **writes them into the audio file itself** (Vorbis
+comments for FLAC, ID3v2 for MP3), and can optionally drop a matching `.lrc` next to it.
+
+## Build
 
 ```bash
 go build -ldflags "-X main.buildVersion=1.0.0" -o ncmstudio .
 ```
 
-交叉编译到手机（在电脑上执行）：
+Cross-compiling for a phone (run this on a computer):
 
 ```bash
 GOOS=android GOARCH=arm64 CGO_ENABLED=0 \
   go build -ldflags "-X main.buildVersion=1.0.0" -o ncmstudio .
 ```
 
-## 运行
+## Run
 
 ```bash
-./ncmstudio                       # 扫描 home，输出到 ~/ncm-output
+./ncmstudio                       # scan home, write to ~/ncm-output
 ./ncmstudio -dir /sdcard/Music -output /sdcard/Music/mp3
 ./ncmstudio -workers 4 -lyrics both
 ./ncmstudio -version
 ```
 
-打开 <http://127.0.0.1:8080> 即可使用。
+Then open <http://127.0.0.1:8080>.
 
-不带 `-port` 时，界面端口从 **8000–9000** 里随机挑一个空闲的（程序照旧自己打开浏览器，
-地址看启动日志 `open http://…` 那一行），不会因为 8080 被别人占着就挪到你不知道的地方。
-自己用 `-port` 指定时严格按指定的来；真被占用则往后顺延（最多九个），再不行由系统分配——
-不会因为端口冲突就退出。
+Without `-port`, the UI port is picked at random from **8000–9000** (the program still opens the
+browser itself; the address is the `open http://…` line in the startup log), so it never moves
+somewhere you cannot find just because 8080 happened to be taken. When you do pass `-port` it is
+honoured exactly; if that port is taken it tries the next ones (up to nine), and after that the
+system picks one — a port conflict never makes it exit.
 
-Windows 上直接双击 `ncm-studio.exe`，界面会被浏览器自己打开，不用先去日志里找地址；
-加 `-no-browser` 可以关掉这个行为（被服务管理器、脚本或管道拉起来时本来也不会开）。
+On Windows you can double-click `ncm-studio.exe` and the browser opens by itself, no need to dig the
+address out of a log first; `-no-browser` turns that off (it is off already when the program is
+started by a service manager, a script or a pipe).
 
-Windows 有两种拿法，按习惯挑一个就行：
+There are two ways to get the Windows build; pick whichever you prefer:
 
-- `ncm-studio-<版本>-windows-amd64-setup.exe`——**安装包**。装到当前用户自己的目录
-  （`%LOCALAPPDATA%\Programs\ncm-studio`），不弹 UAC，带开始菜单和桌面快捷方式，
-  在「应用和功能」里能直接卸载（卸载时会问要不要一并删掉封面库和设置）。
-- `ncm-studio-<版本>-windows-amd64.zip`——**免安装**。解压后双击
-  `start-ncm-studio.bat`，整个程序就是那个 `.exe`，拷到哪都能用。
+- `ncm-studio-<version>-windows-amd64-setup.exe` — the **installer**. Installs into the current
+  user's own directory (`%LOCALAPPDATA%\Programs\ncm-studio`), raises no UAC prompt, adds start-menu
+  and desktop shortcuts, and can be removed from "Apps & features" (the uninstaller asks whether to
+  delete the cover library and settings along with it).
+- `ncm-studio-<version>-windows-amd64.zip` — **portable**. Unzip it and double-click
+  `start-ncm-studio.bat`; the whole program is that one `.exe`, so you can copy it anywhere.
 
-| 参数 | 默认值 | 说明 |
+| Flag | Default | Meaning |
 | --- | --- | --- |
-| `-host` | `127.0.0.1` | 监听地址；改成 `0.0.0.0` 才会对局域网开放 |
-| `-port` | 8000–9000 随机 | 监听端口；不指定时在该区间随机选空闲端口，指定时按指定（被占用则顺延） |
-| `-dir` | home | 扫描 `.ncm` 的目录 |
-| `-output` | `<dir>/ncm-output` | 解密输出目录 |
-| `-workers` | `3` | 并发解码文件数量：1 就是一次只解码一个 ncm，2 就是两个，以此类推；只在 1–16 之间取值 |
+| `-host` | `127.0.0.1` | Listen address; only `0.0.0.0` opens it to the LAN |
+| `-port` | random 8000–9000 | Listen port; random free port in that range when omitted, the given port otherwise (shifted forward when taken) |
+| `-dir` | home | Directory scanned for `.ncm` files |
+| `-output` | `<dir>/ncm-output` | Where decrypted files are written |
+| `-workers` | `3` | How many `.ncm` files are decoded at once: 1 decodes one at a time, 2 decodes two, and so on; only 1–16 are accepted |
 | `-lyrics` | `both` | `off` / `embed` / `both` |
-| `-workspace` | 程序所在目录 | 封面库和歌词缓存的存放位置 |
-| `-config` | 系统配置目录 | 设置文件的存放位置 |
-| `-no-browser` | 关 | 启动时不自动打开浏览器 |
+| `-workspace` | program directory | Where the cover library and lyric cache live |
+| `-config` | system config directory | Where settings are stored |
+| `-no-browser` | off | Do not open the browser on startup |
 
-设置文件所在目录不可写时（被托管的环境、只读目录、策略隐藏的 home），程序会退到
-exe 旁边的 `ncm-studio-data\config`，再退到系统临时目录，并把实际用的那个目录打进
-启动日志——不会因为写不了设置就起不来。
+When the settings directory is not writable (a managed environment, a read-only directory, a home
+hidden by policy), the program falls back to `ncm-studio-data\config` next to the executable, then to
+the system temp directory, and prints whichever one it actually used in the startup log — an
+unwritable settings file never stops it from starting.
 
-设置会持久化：在网页「设置」里改过之后，下次启动直接沿用。
-但**显式写在命令行上的参数每次都优先**于保存的设置——只有没写的那几项才读存档，
-所以命令行不会被一个过期的配置文件悄悄盖掉。
+Settings persist: once changed in the web UI's Settings page, the next start reuses them. But
+**flags given explicitly on the command line always win** over the saved settings — only the ones you
+did not pass are read from the file, so a stale config can never silently override the command line.
 
-## 四个目录
+## The four directories
 
-第一次打开会先问三个目录，之后各管各的，随时能在首页或设置里改：
+The first launch asks for three directories; afterwards each one is managed separately and can be
+changed at any time on the home page or in Settings:
 
-| | 作用 | 默认 |
+| | Purpose | Default |
 | --- | --- | --- |
-| 扫描目录 | `.ncm` 放在哪 | home |
-| 输出目录 | 解密后的音乐写到哪 | `<扫描目录>/ncm-output` |
-| 音频目录 | 补歌词 / 歌詞檔案 / AI 翻譯 / 封面 / 资讯 在哪个目录里找音频 | 跟随输出目录 |
-| 运行目录 | 封面库、歌词缓存放哪 | 程序所在目录 |
+| Scan directory | Where `.ncm` files are | home |
+| Output directory | Where decrypted music is written | `<scan directory>/ncm-output` |
+| Audio directory | Where files are looked for by 補歌詞 / lyrics-file / AI translation / covers / info | follows the output directory |
+| Workspace directory | Where the cover library and lyric cache live | program directory |
 
-**扫描目录只管「找 .ncm 来解密」，音频目录只管「对已经解码好的音频做事」。** 两者默认
-不重叠，所以你不用在"解密"和"补歌词"之间来回改目录：解密去扫描目录里找 `.ncm`，音乐
-写到输出目录，而音频目录默认就跟着输出目录走。音频页顶上那个目录输入框改的是**音频
-目录**，不会动扫描目录；想让它固定在别处（比如另一个盘上的音乐库）就在这里填，
-留空就恢复成跟随输出目录。设置页里也能改和清除。
+**The scan directory only does "find `.ncm` files to decrypt"; the audio directory only does "work on
+audio that is already decoded".** The two do not overlap by default, so you never have to switch the
+directory back and forth between "decrypt" and "fill in lyrics": decryption looks for `.ncm` files in
+the scan directory and writes the music to the output directory, and the audio directory follows the
+output directory by default. The directory box at the top of the audio pages changes the **audio
+directory**, not the scan directory; fill it in to pin it somewhere else (another disk's music
+library, say), and clear it to go back to following the output directory. The Settings page can
+change and clear it too.
 
-运行目录改完立刻生效，不用重启——封面库和歌词缓存都会跟着搬过去。
+A change to the workspace directory takes effect immediately, no restart — the cover library and the
+lyric cache both move with it.
 
-**「已解密过」现在看的是输出目录里有没有这个文件，不再看那条记录。** 解密记录只用来记「这
-首的 ID / 名字 / 歌词是什么」（资讯页、封面、补歌词用），不再决定跳不跳过——记录里的路径可能
-指向已经拔掉的盘或换掉的目录，而当前输出目录里有没有文件是当场就能看见的。
+**"Already decrypted" now means "is that file in the output directory", not "is there a record".** The
+decryption records only keep "what is this track's ID / name / lyrics" (used by the info page, the
+cover editor and lyrics filling) and no longer decide whether to skip — a record's path may point at a
+disk that has since been unplugged or a directory that has since been changed, while whether the file
+is in the current output directory is something you can see right now.
 
-所以换了输出目录之后直接按「开始解密」就会把文件解到新目录；旧目录里那些还在，不会删。设置
-里的**「已解密过的文件」**决定目标文件已存在时怎么办：**跳过**（默认）、**覆盖**（原地重写）、
-**保留旧的**（名字被占用就加到 `(1)`、`(2)`…）、**每次询问**（开始解密时问一次，只影响这一次）。
-设置里那个**「重新解密到当前输出目录」**按钮是一次性的快捷方式：把记录里解密到别处的那些一次
-转换过来。
+So after changing the output directory you just press "Start" and the files are decrypted into the
+new one; the old ones stay where they are and are not deleted. **"Files already decrypted"** in
+Settings decides what happens when the destination file exists: **skip** (default), **overwrite**
+(rewrite in place), **keep both** (number past it as `(1)`, `(2)`…), **ask each time** (asked once when
+decryption starts, affecting only this run). The **"re-decrypt into the current output directory"**
+button in Settings is a one-shot shortcut: it converts in one pass the ones the records say were
+decrypted somewhere else.
 
-设置页最下面还有**「登录网易云（可选）」**：网易云的搜索接口对未登录客户端限得很紧（补信息
-这种一整张专辑都要查的场景尤其明显）。在浏览器登录 `music.163.com` 后，把 `MUSIC_U` 的值
-（或整条 Cookie）粘进去保存即可，**立刻生效、不用重启**。凭据单独存在
-`netease-cookie.json` 里，不进设置文件，也不会被界面读回去。
+At the bottom of the Settings page there is also **"Sign in to NetEase (optional)"**: NetEase's search
+endpoint is tightly rate limited for clients that are not signed in (especially obvious when filling
+in album information, where a whole album has to be looked up). Sign in to `music.163.com` in your
+browser, paste the value of `MUSIC_U` (or the whole Cookie) and save it — **it takes effect
+immediately, no restart**. The credential is stored separately in `netease-cookie.json`, never in the
+settings file, and it is never read back into the UI.
 
-**这些判断全在服务端。** 网页只把「你勾了哪些文件」发出去；用哪种模式、哪些行已经解密过、
-要不要弹那个「每次询问」的窗，都由服务端读设置后自己决定——页面只负责把问题摆出来、把答案
-送回去。这样同一个问题不会有两个答案（以前页面先判一次、服务端再判一次，两边的结果不一致时
-就是你遇到的「选了覆盖却按跳过跑」）。
+**All of these decisions live on the server.** The page only sends "which files you ticked"; which
+mode to use, which rows are already decrypted, whether that "ask each time" dialog should appear — the
+server reads the settings and decides. The page only asks the questions and sends the answers back.
+That way the same question never gets two answers (previously the page decided once and the server
+decided again, and when the two disagreed you got "chose overwrite but it ran as skip").
 
-## 网页界面
+## Web interface
 
-九个标签页：
+Nine tabs:
 
-- **转换** — 最上面是三个目录的卡片，点一下就能换。选目录、扫描、勾选、开始，
-  进度通过 SSE 实时推送逐条更新，可随时停止。支持把 `.ncm` 直接拖到页面上上传。
-  运行栏上的步进器可以直接调并发解码文件数量，改完立刻生效。转换时除了歌名/歌手/专辑
-  和歌词，还会顺手把**年份、音轨号、碟号、唱片公司**从网易云的专辑接口查来写进标签
-  （见「专辑信息」一节）。
-- **补信息** — 只补身份信息、不抓歌词：按文件名和标签去网易云查，把文件缺的
-  **ID / 歌名 / 歌手 / 专辑 / 年份 / 音轨号 / 碟号 / 唱片公司**写进去。上面八个勾选框
-  加一个「全部」，只勾一项就只写那一项；列表直接标出每个文件缺什么，「仅选需要补的」
-  一键挑出来。只写空着的字段，已有标签绝不覆盖，已经齐全的文件会跳过。
-  - **同一段录音有好几张专辑时不会替你选**（原版、再版、精选集，时长常常完全一样）：
-    这一行会停在「待确认」并列出候选（歌名 · 歌手 · 专辑 · 时长），点「用这首」只写这一个文件；
-    选不中就在行上的输入框里换个关键词再搜（结果同样缓存，之后挑选不再花请求）。
-  - **批量**：勾选多行后按「把选中的 N 首写到同一张专辑」——从这些行的候选里挑一张专辑，
-    每一首会**在那张专辑里找它自己的位置**（按歌名+时长），找到才写、写它自己的音轨号；
-    找不到的那首一个字节都不动。
-  - 勾了「覆盖已写入的标签」（默认开）时，已经有 ID/专辑的文件也会被重新认一次——
-    老工具写错的标签只有这样才改得回来；身份没变的文件不会重写。
-- **补歌词** — 已经解密好的音频补歌词：用标签和文件名去网易云搜索，匹配确定后写进文件。
-  匹配到但没有歌词的歌不会白跑：ID 和专辑照样写进去（见「歌词」一节）。
-  这一页顶上的目录框是**音频目录**（默认跟随输出目录），和扫描目录互不影响。
-  被网易云限流时勾上「限流时自动重试」，它会在冷却后只把没查成的那几个文件再跑一遍
-  （和转换页、补信息页一样）。
-- **歌詞檔案** — 在标签里的歌词和同名 `.lrc` 之间来回导入导出。
-- **AI 翻譯** — 用模型翻译歌词，再写回文件。两套提示词随时切换：**意译**（默认，按意思和
-  情绪翻，读起来像目标语言的歌词）和**字对字**（贴着原文的词序和结构翻，适合对着原文看）。
-  两种风格下行数与时间轴都严格一一对应。
-- **封面** — 逐个文件看封面、换封面，或按名称补全缺失的封面（见下）。
-- **文件** — 浏览磁盘，重命名、删除、下载，或把某个目录设为扫描源。Windows 上每个分区
-  都是单独的入口（顶部一排盘符，面包屑的第一段就是盘符本身），D 盘、E 盘、移动硬盘和
-  手机 U 盘都能直接进去，不会被锁在 C 盘。
-- **资讯** — 每个文件的平台 ID、格式、码率、时长、有没有歌词和封面。
-- **设置** — 四个目录、并发解码文件数量、歌词模式、已解密过的文件怎么处理、界面语言
-  （简中 / 繁中 / 英 / 日 / 韩）、扫描大小过滤（见下）。
+- **Convert** — three directory cards at the top, one click to change any of them. Choose a directory,
+  scan, tick, start; progress is pushed per row over SSE and can be stopped at any time. `.ncm` files
+  can also be dropped straight onto the page to upload. The stepper in the run bar adjusts how many
+  files are decoded at once and takes effect immediately. Besides title/artist/album and lyrics, a
+  conversion also fetches **year, track number, disc number and label** from NetEase's album endpoint
+  and writes them into the tags (see "Album information").
+- **Fill in info** — identity only, no lyrics: looks files up on NetEase by file name and tags and
+  writes the missing **ID / title / artist / album / year / track number / disc number / label** into
+  them. Eight checkboxes plus an "All"; ticking one writes only that field. The list marks what each
+  file is missing, and "only files that need it" picks them out in one click. Only empty fields are
+  written, existing tags are never overwritten, and files that are complete are skipped.
+  - **When the same recording is on several albums it does not choose for you** (original release,
+    reissue, compilation — the durations are often identical): the row stops at "needs review" and
+    lists the candidates (title · artist · album · duration); "Use this" writes that one file only.
+    If none of them is right, type another keyword in the row's box and search again (results are
+    cached the same way, so later picking costs no requests).
+  - **Batch**: tick several rows and press "Write the N selected tracks to the same album" — pick one
+    album from those rows' candidates and each track **finds its own place on that album** (by title +
+    duration); it is written only when found, with its own track number. A track that is not found
+    there is not touched at all.
+  - With "Overwrite tags already written" ticked (on by default), files that already have an
+    ID/album are identified again — that is the only way to fix tags a previous tool wrote wrongly.
+    Files whose identity did not change are not rewritten.
+- **Fill in lyrics** — adds lyrics to audio that is already decrypted: searches NetEase using the tags
+  and file name and writes them once the match is certain. A track that matched but has no lyrics is
+  not a wasted run: the ID and the album are written all the same (see "Lyrics"). The directory box at
+  the top of this page is the **audio directory** (following the output directory by default), and it
+  has nothing to do with the scan directory. When NetEase rate limits you, tick "retry automatically
+  when rate limited" and it re-runs just the files that failed once the cooldown passes (same as the
+  convert and fill-in-info pages).
+- **Lyrics file** — imports and exports between the lyrics in the tags and a matching `.lrc`.
+- **AI translation** — translates lyrics with a model and writes them back into the file. Two prompt
+  sets, switchable at any time: **free translation** (the default: follows meaning and mood, reads
+  like lyrics in the target language) and **word-for-word** (sticks to the original word order and
+  structure, good for reading against the source). Under both styles the line count and the timeline
+  correspond one-to-one exactly.
+- **Covers** — look at and replace covers file by file, or complete the missing ones by name (see
+  below).
+- **Files** — browse the disk, rename, delete, download, or make a directory the scan source. On
+  Windows every partition is its own entry (a row of drive letters at the top, and the first crumb is
+  the drive letter itself), so D:, E:, external hard disks and phone USB sticks can all be entered
+  directly instead of being locked to C:.
+- **Info** — each file's platform ID, format, bitrate, duration, and whether it has lyrics and a cover.
+- **Settings** — the four directories, how many files are decoded at once, the lyrics mode, what to do
+  with files already decrypted, the UI language (Simplified Chinese / Traditional Chinese / English /
+  Japanese / Korean), and the scan size filter (see below).
 
-已经解密过的文件按「输出目录里有没有目标文件」自动跳过（不是按内容指纹）；把输出文件删掉，
-它就会重新排队。改了输出目录、想把旧记录的那些重新解密到新目录，直接按「开始解密」即可，或者
-用设置里的「重新解密到当前输出目录」按钮；也可以把「已解密过的文件」改成覆盖 / 保留旧的 /
-每次询问。
+Files already decrypted are skipped automatically when the destination file is in the output directory
+(not by content fingerprint); delete the output file and it queues up again. After changing the output
+directory, press "Start" to re-decrypt the recorded ones into the new directory, or use the
+"re-decrypt into the current output directory" button in Settings; you can also set "files already
+decrypted" to overwrite / keep both / ask each time.
 
-## 扫描大小过滤
+## Scan size filter
 
-设置里有一项「扫描大小过滤（小于）」：一个数字加一个单位下拉（KB / MB / GB），
-默认 **500 KB**。
+Settings has a "scan size filter (smaller than)" item: a number plus a unit dropdown (KB / MB / GB),
+defaulting to **500 KB**.
 
-- 比这个值小的文件不会进入转换队列，也不会被勾选；留空或填 `0` 就是不过滤。
-- 过滤**不会把文件藏起来**：列表里那一行还在，只是标成「小于 500 KB」并且不能勾选。
-  直接消失更省事，但那样文件夹里少了什么就没人看得懂了。
-- 改完马上重新扫描当前页面，不用手动再扫一次。
-- 存的永远是字节数，单位只是显示方式；所以把下拉从 KB 切成 MB，这条线不会偷偷移动，
-  页面上写着多少就是多少。
-- 这个过滤同时管转换列表、补歌词、封面、歌詞檔案和资讯页——它们用的是同一份设置。
+- Files smaller than that never enter the conversion queue and cannot be ticked; leave it empty or
+  put `0` for no filtering.
+- The filter **does not hide files**: the row is still in the list, it is just marked "smaller than
+  500 KB" and cannot be ticked. Hiding it would be easier, but then nobody could tell what went
+  missing from a folder.
+- Changing it rescans the current page immediately, no manual rescan.
+- What is stored is always a byte count and the unit is only how it is displayed; switching the
+  dropdown from KB to MB therefore never moves the threshold behind your back — what the page says is
+  what it is.
+- The filter applies to the convert list, fill-in-lyrics, covers, lyrics file and the info page alike
+  — they all use the same setting.
 
-## 封面
+## Covers
 
-列表里每个音频文件旁边都有一个图片按钮，点开就是封面编辑器。分三块：
+Every audio file in the list has an image button next to it, and opening it gives you the cover
+editor. Three parts:
 
-- **真·原始封面** — 第一次打开这个文件时它自带的封面，一直留着，不能删。
-- **网易云官方封面** — 用文件里的 `musicId` 去拉的原图，通常比文件自带的那张清楚。
-- **历史封面** — 换掉的那些自动存一份，点一下就能换回来，也能删。
+- **True original cover** — the cover the file carried when it was first opened; kept forever, cannot
+  be deleted.
+- **NetEase official cover** — the full-size image fetched with the file's `musicId`, usually sharper
+  than the one the file carried.
+- **Cover history** — replaced covers are kept automatically and can be restored with one click, or
+  deleted.
 
-换封面只重写标签块，音频数据一个字节都不动，所以一百多兆的文件也是秒切。
-封面库按**音频指纹**（前 256 KiB 音频的 sha256）索引而不是按路径，
-改名、搬家都不会丢；文件删了封面还在库里。
+Replacing a cover rewrites only the tag block and not one byte of audio data, so even a hundred-megabyte
+file switches instantly. The cover library is indexed by **audio fingerprint** (the sha256 of the first
+256 KiB of audio) rather than by path, so renaming and moving lose nothing; delete the file and the
+cover is still in the library.
 
-改完封面之后：
+After a cover is changed:
 
-- **列表里那一个文件的缩略图立刻更新**，不用重新扫描、也不用刷新页面。实现上就是给
-  那张图的 URL 加一个只属于这个文件的版本号（其余行的 URL 一个字符都没变，不会重下），
-  加上服务端给「当前封面」发了 ETag，所以刷新页面时也是 304 而不是把几百张图重下一遍。
-- 编辑器打开着、请求还没回来时页面被重绘（比如切语言），也不会再崩在空数据上。
-- **能用原地改写就不用重写整个文件**：FLAC 的元数据链后面通常跟着一个 PADDING 块，
-  新封面塞得进去时只改元数据那几 KB，音频一个字节都不动。实测 40.3 MB 的曲子换封面
-  只写了 0.08 MB；塞不下（比如换成一张大得多的图）就自动回退到原来的整文件重写，
-  两种情况下音频都逐字节校验过。
+- **That row's thumbnail in the list updates immediately**, with no rescan and no page refresh. What
+  happens underneath is that the image URL gets a version number belonging to this file alone (the
+  other rows' URLs do not change by a single character, so nothing is re-downloaded), and the server
+  sends an ETag for "the current cover", so a page refresh is a 304 rather than re-downloading a few
+  hundred images.
+- If the editor is open and the page is redrawn while a request is still in flight (a language switch,
+  say), it no longer crashes on empty data.
+- **An in-place rewrite is used whenever possible instead of rewriting the whole file**: FLAC's
+  metadata chain is usually followed by a PADDING block, and when the new cover fits, only those few
+  kilobytes of metadata are rewritten while the audio is untouched. Measured on a 40.3 MB track,
+  replacing the cover wrote 0.08 MB; when it does not fit (a much larger image, say) it falls back to
+  rewriting the whole file, and the audio was verified byte for byte in both cases.
 
-### 按名称补全封面
+### Completing covers by name
 
-封面页工具栏上的「按名称补全封面」是歌词补全的封面版：列表里**没有封面**的文件，
-用它的标签去网易云搜索，标签什么都没有的时候就用**文件名**解析出的「歌手 - 标题」去搜，
-匹配确定后把官方封面（1024×1024 那张）写进文件。
+"Complete covers by name" in the cover page's toolbar is the cover counterpart of lyrics completion:
+for files in the list **without a cover**, it searches NetEase with their tags — or, when the tags say
+nothing, with the "artist - title" parsed from the **file name** — and writes the official cover (the
+1024×1024 one) into the file once the match is certain.
 
-- 一次一个文件，可以随时「停止」；每个文件只重写标签块。
-- 已经有封面的文件不动——那是别人自己选的图，静默替换是这里唯一无法撤销的操作。
-- 匹配不确定的文件不写，标成「待确认」，把原因写在行上（和补歌词同一套判定）。
-- 文件太小（低于上面的扫描大小过滤）的文件直接拒绝，不给它写任何东西。
+- One file at a time, and it can be stopped at any time; only the tag block of each file is rewritten.
+- Files that already have a cover are left alone — that image was chosen by someone, and silently
+  replacing it is the one irreversible operation here.
+- Files whose match is uncertain are not written; they are marked "needs review" with the reason on
+  the row (the same decision procedure as lyrics filling).
+- Files that are too small (below the scan size filter above) are refused outright and nothing is
+  written to them.
 
-**单个文件也能按名称查。** 编辑器里「网易云官方封面」那块，文件带 `musicId` 时按钮是
-「从网易云获取」；文件**没有** `musicId`（早期解密的、别处来的）时按钮变成「按名称查找」，
-用标签和文件名去搜：把握足够就直接取图存进封面库并记下搜到的 ID，下次就不用再搜；
-把握不够就把候选（歌名 · 歌手 · 专辑）列出来让你自己挑一首，点「用这首」才取它的图。
-判定标准和批量补封面、补歌词是同一套，不确定就不写。
+**A single file can be looked up by name too.** In the editor's "NetEase official cover" part, the
+button says "Fetch from NetEase" when the file has a `musicId`, and becomes "Look up by name" when it
+does not (decrypted by an early version, or came from somewhere else): it searches using the tags and
+the file name, and if it is confident enough it takes the image, stores it in the cover library and
+records the ID it found so the next time needs no search; if it is not confident, it lists the
+candidates (title · artist · album) for you to pick one, and only "Use this" fetches its image. The
+criteria are the same set used by batch cover completion and lyrics filling: when in doubt, nothing is
+written.
 
-## 歌词
+## Lyrics
 
-`.ncm` 里**没有**歌词，只有歌曲 ID（`musicId`）。所以解密时用这个 ID 去请求
-网易云公开接口：
+`.ncm` files contain **no lyrics**, only a song ID (`musicId`). So decryption uses that ID to call
+NetEase's public endpoint:
 
 ```
 https://music.163.com/api/song/lyric?id=<musicId>&lv=-1&kv=-1&tv=-1&rv=-1
 ```
 
-不需要登录。拿到 `lrc.lyric`（原文）和 `tlyric.lyric`（翻译）后按下表写入。
+No sign-in needed. It takes `lrc.lyric` (the original) and `tlyric.lyric` (the translation) and writes
+them as in the table below.
 
-**容器里没有 ID 的 `.ncm` 怎么办？** 有些 `.ncm` 的元数据块是空的（第三方工具存下来的、
-或者客户端压根没写），里面没有 `musicId`，也没有歌名/歌手/专辑——这种文件以前解密出来
-只有一张封面，看起来像"什么都没抓"。现在：
+**What about `.ncm` files with no ID in the container?** Some `.ncm` files have an empty metadata block
+(stored by third-party tools, or simply never written by the client) with no `musicId`, no title, no
+artist and no album — such a file used to decrypt into nothing but a cover, looking like "nothing was
+fetched at all". Now:
 
-1. 标题和歌手从**源文件名**拆出来写进标签（`歌手 - 歌名.ncm` 是这套库的命名习惯，
-   专辑没有来源就留空，不瞎猜）；
-2. 没有 ID 时会**按名字搜一次**网易云（用文件里刚补上的标签和文件名，和补歌词、补封面
-   同一套匹配）：确信是这一首才把搜到的 `musicId`、歌名、歌手、专辑一起写进文件并抓歌词；
-   不够确信就一个猜测值都不写，原因写在这一行的提示里，你可以到「补歌词」页自己挑。
+1. The title and artist are split out of the **source file name** and written into the tags
+   (`artist - title.ncm` is the naming convention in these libraries; the album has no source and is
+   left empty rather than guessed);
+2. With no ID, NetEase is **searched once by name** (using the tags just filled in from the file name
+   and the file name itself, the same matching as lyrics filling and cover completion): only when it
+   is certain that this is the track are the found `musicId`, title, artist and album written into the
+   file and the lyrics fetched; when it is not certain, not a single guessed value is written and the
+   reason is shown on that row so you can pick on the "Fill in lyrics" page yourself.
 
-所以判断标准没变：**能确认才写，不确定只提示**。判断依据也不只是名字——时长、版本后缀
-这些也会一起看，同名不同歌不会互相覆盖。唯一的例外是**两笔搜索结果完全并列**：标题、歌手、
-版本、时长全都一样，那说明是同一段录音的原始专辑和再版/精选集，录音和歌词都不可能不同，
-差别只是专辑名和 ID 属于哪个发行版——这种取搜索排序的第一笔写进去，并在这一行注明；想换
-可以在「补歌词」页重新挑。
+So the rule has not changed: **write only what can be confirmed, only hint what cannot**. And the
+evidence is not the name alone — duration and version suffixes are weighed too, so two different songs
+sharing a name never overwrite each other. The one exception is **two search results that are exactly
+tied**: title, artist, version and duration all identical, which means the original album and a
+reissue/compilation of the same recording, where neither the recording nor the lyrics can differ and
+the only difference is which release owns the album name and the ID — in that case the first result in
+search order is written and noted on the row; you can pick again on the "Fill in lyrics" page.
 
-**搜索前会去掉文件名末尾的副本编号**（`(1)`、`(2)`、`（1）`…）：那是文件系统给重复文件加的
-后缀，不是歌名的一部分；带着它搜什么都匹配不到，所以「保留旧的」复制出来的副本以前会没有
-ID 和专辑。
+**Copy numbers at the end of the file name are stripped before searching** (`(1)`, `(2)`, `（1）`…):
+they are the suffix the file system adds for duplicate files, not part of the song's name; searching
+with it matches nothing, which is why copies produced by "keep both" used to have no ID and no album.
 
-**长标题会多试一句。** 古典乐章、原声带这类标题常常把整首作品塞进歌名（一百多个字），
-整串拿去搜只会回来一堆不相干的曲子；前面几种搜法都没有同名结果时，会拿标题最后一句
-（`. ` 后面的部分，比如 `Largo e pianissimo sempre`）再搜一次——实测这一句能直接找到同一段
-录音，时长都对得上。普通歌曲第一轮就命中，不会多花请求。
+**Long titles get one more attempt.** Classical movements and soundtrack cues often stuff a whole work
+into the title (a hundred-plus characters), and searching with the whole string returns a pile of
+unrelated pieces; when none of the earlier attempts finds a result with the same title, the last
+sentence of the title (the part after `. `, e.g. `Largo e pianissimo sempre`) is searched once more —
+measured, that sentence finds the same recording directly, duration and all. Ordinary songs match on
+the first attempt and cost no extra requests.
 
-| `-lyrics` | 行为 |
+| `-lyrics` | Behaviour |
 | --- | --- |
-| `off` | 不抓歌词，只解密 |
-| `embed` | 只写进音频标签 |
-| `both` | 标签 + 同名 `.lrc` 文件（默认） |
+| `off` | No lyrics, decrypt only |
+| `embed` | Write into the audio tags only |
+| `both` | Tags + a matching `.lrc` file (default) |
 
-写进文件的字段：
+Fields written into the file:
 
-- `LYRICS` — 双语合并（原文 + 翻译交错），播放器直接显示这一条
-- `UNSYNCEDLYRICS` / `USLT` — 同上，兼容只认这个字段的播放器
-- `LYRICS_ORIGINAL` — 纯原文
-- `LYRICS_TRANSLATION` — 纯翻译
+- `LYRICS` — bilingual merge (original and translation interleaved), the one players display
+- `UNSYNCEDLYRICS` / `USLT` — the same, for players that only know this field
+- `LYRICS_ORIGINAL` — original only
+- `LYRICS_TRANSLATION` — translation only
 
-接口返回「暂无歌词」或 `uncollected` 时，跳过并在界面上标为 `none`，不算失败；
-网络错误标为 `failed`，音频照常输出，只是没有歌词。
+When the endpoint answers "no lyrics" or `uncollected`, the file is skipped and marked `none` in the
+UI, which is not a failure; a network error is marked `failed`, and the audio is produced as usual,
+just without lyrics.
 
-**匹配到了、但这首歌本身没有歌词时**（古典、纯音乐最常见），`musicId`、歌名、歌手、专辑
-照样写进文件。以前这种情况什么都不写，结果是一张专辑里**有歌词的几首写着专辑名、没歌词的
-全都空着**，播放器里看就像分属好几个专辑。写入模式仍然管着这件事：`off` 和只出 `.lrc` 的
-模式不碰音频文件。
+**When a track matched but has no lyrics of its own** (common for classical and instrumental music),
+the `musicId`, title, artist and album are written into the file all the same. This used to write
+nothing, with the result that within one album **the tracks with lyrics carried the album name and the
+ones without were blank**, which looks in a player like they belong to several different albums. The
+lyrics mode still governs this: `off` and the `.lrc`-only modes do not touch the audio file.
 
-## 专辑信息（年份 / 音轨号 / 碟号 / 唱片公司）
+## Album information (year / track number / disc number / label)
 
-网易云的歌曲搜索接口本来就带着专辑 id 和发行时间，歌曲详情接口还带着音轨号；而一张专辑的
-**发行年、唱片公司、版本类型、每首歌的碟号/音轨号**在一次请求里就能全拿到：
+NetEase's song search endpoint already carries the album id and release time, and the song detail
+endpoint carries the track number; while an album's **release year, label, release type and each
+track's disc/track number** all come back in a single request:
 
 ```
-https://music.163.com/api/v1/album/<albumId>     # 先问这个
-https://music.163.com/api/album/<albumId>        # 另一个写法，前者被拒时兜底
+https://music.163.com/api/v1/album/<albumId>     # ask this first
+https://music.163.com/api/album/<albumId>        # an alternative form, the fallback when the first is refused
 ```
 
-所以这两条路都会写这四项（都只填空着的字段，已有的标签绝不覆盖）：
+So both paths write these four fields (only where they are empty; existing tags are never overwritten):
 
-- **转换**时：容器里本来就记着专辑 id，顺手查一次（同一个专辑只查一次，客户端里有内存缓存），
-  和歌词一起写进标签。
-- **补信息**页：文件缺这些、或者连专辑 id 都缺时，先用匹配到的结果拿到专辑 id 再查。
-  只勾这四项时不会额外搜歌曲——一个专辑一次请求就够了。
+- **During conversion**: the container already records the album id, so it is looked up along the way
+  (once per album, cached in memory in the client) and written into the tags together with the lyrics.
+- **On the fill-in-info page**: when the file lacks these, or even lacks the album id, the matched
+  result is used to get the album id and then the album is looked up. Ticking only these four fields
+  does not search for the song again — one request per album is enough.
 
-**文件里没有专辑 id 怎么办？**（本程序的旧版本从来不写这一项，所以老库全都是这样）那就用
-歌曲详情接口 `api/song/detail?ids=[<musicId>]` 问一次：它同样带着发行年、公司、以及这首歌
-自己的碟号/音轨号，而且把查到的专辑 id 一并写进文件——下一次同一个专辑就只查一次专辑接口了。
+**What if the file has no album id?** (Every version of this program before 1.7.4 never wrote that
+field, so every old library is in this state.) Then the song detail endpoint
+`api/song/detail?ids=[<musicId>]` is asked once: it also carries the release year, the label and this
+track's own disc/track number, and the album id it finds is written into the file as well — so the
+next time, the same album needs only the album request.
 
-**唱片公司是可选项。** 很多发行（用户上传、独立单曲）网易云本来就没有填公司，所以「缺唱片公司」
-不算"缺信息"：行上不会因为它一直挂着，也不会被「仅选需要补的」反复挑出来；勾上那一项去跑，
-查到就写、查不到就跳过。
+**The label is optional.** Many releases (user uploads, independent singles) simply have no label at
+NetEase, so "missing label" does not count as "missing information": the row never stays flagged
+because of it, and "only files that need it" does not keep picking it out; run it with that box ticked
+and it writes the label when it finds one, skips when it does not.
 
-写入的标签：
+Tags written:
 
-| 含义 | FLAC（Vorbis comment） | MP3（ID3v2.3） |
+| Meaning | FLAC (Vorbis comment) | MP3 (ID3v2.3) |
 | --- | --- | --- |
-| 年份 | `DATE` | `TYER` |
-| 音轨号 | `TRACKNUMBER` | `TRCK` |
-| 碟号 | `DISCNUMBER` | `TPOS` |
-| 唱片公司 | `LABEL` | `TPUB` |
+| Year | `DATE` | `TYER` |
+| Track number | `TRACKNUMBER` | `TRCK` |
+| Disc number | `DISCNUMBER` | `TPOS` |
+| Label | `LABEL` | `TPUB` |
 
-读回来比写进去宽容：`DATE` 是 `2003-07-31` 也认（取年份），`TRACKNUMBER` 是 `3/11`
-也认（取 `/` 前面的号），`YEAR` / `TRACK` / `ORGANIZATION` 这些老写法、以及 ID3v2.4 的
-`TDRC` 都认。年份只接受 1900–今年+1，音轨号/碟号只接受 1–999——网易云的元数据是用户
-填的，有 1965 年的负数时间戳，也有写着明年甚至更远的发行日期，超范围的一律当"不知道"，
-不往文件里写。
+Reading back is more tolerant than writing: a `DATE` of `2003-07-31` is accepted (the year is taken),
+a `TRACKNUMBER` of `3/11` is accepted (the number before the `/` is taken), as are the old spellings
+`YEAR` / `TRACK` / `ORGANIZATION` and ID3v2.4's `TDRC`. The year must be 1900–this year + 1 and the
+track/disc numbers 1–999 — NetEase's metadata is filled in by users, with negative timestamps for 1965
+and release dates written as next year or later, and anything out of range is treated as "unknown"
+rather than written into the file.
 
-**曲风/流派**：网易云的公开接口里没有这个字段（专辑的 `tags` 实测是空的），所以不写。
-唯一沾边的 `equalizers` 是给 EQ 预设用的粗分类，覆盖稀疏（pop/rock/dance/live），
-不能当曲风。
+**Genre/style**: NetEase's public endpoints have no such field (an album's `tags` is empty in
+practice), so none is written. The only thing that comes close, `equalizers`, is a coarse
+classification for EQ presets with sparse coverage (pop/rock/dance/live) and cannot stand in for genre.
 
-## 说明
+## Slow storage: USB drives / external disks / memory cards
 
-- 默认只绑 `127.0.0.1`，没有登录也没有多用户——它是给自己用的本地工具。
-- 内核只做解密，不上传任何东西；除歌词和封面接口外不发起网络请求。
-- 输出文件先写 `.part` 再改名，中途中断不会留下一个看起来完整的坏文件。
-- 换封面同样是先写 `.part` 再改名，所以中途断电也不会毁掉原文件。
-- 并发解码文件数量越大越快，但每一份并发都要占一份解密缓冲、一个文件句柄和一份 CPU；
-  手机上 2–4 足够，再往上多半是让手机发烫而不是更快。改动立刻生效，不用重启。
+Decryption itself is fast (a three-hundred-megabyte track costs a second or two of CPU); when it is
+slow, it is almost always slow at **writing to disk**. USB sticks and memory cards share one property:
+**streaming one contiguous run of data is fast, but making them serve several at once is hopeless** —
+a flash controller can only pick one free erase block to modify at a time, so when several streams are
+interleaved it has to keep moving the same block around (read it out, modify it, erase it, write it
+back), and throughput drops to a few percent of normal.
+
+That makes "files decoded at once" a **counterproductive** setting on slow storage. On the same 58 GB
+FAT32 USB stick, with the same program and the same batch of roughly three-hundred-megabyte tracks,
+measured (2026-12):
+
+| Scenario | Speed | Time for one 300 MB track |
+| --- | --- | --- |
+| One at a time (`-workers 1`) | **12–14.5 MB/s** | 20–25 s |
+| Three at once (`-workers 3`, the default) | **0.3 MB/s** each, 1.4 MB/s combined | fifteen minutes or more, and often stalls |
+
+In the three-at-once case, 6 min 20 s wrote only 526 MB, while the process used almost no CPU (4
+seconds of CPU time in 14 minutes) — it was all spent waiting for `write` to return. Worse, **while a
+single `write` is blocked, "Stop" waits for it to return before it takes effect**, so it looks like a
+freeze.
+
+**What to do**: when the output directory is on a USB stick / external disk / memory card, set "files
+decoded at once" to **1**. For 11.7 GB of output that is about fifteen minutes one at a time, against
+over two hours with three streams. Writing to a built-in NVMe/SATA disk or a solid-state USB drive
+needs no such care — there the three streams keep the CPU busy rather than the disk.
+
+Two more notes about slow disks and interrupted runs:
+
+- A `<name>.part` left behind by an interruption (a stop, closing the program, a power cut) is a
+  temporary file and the next run of the same track takes it over directly; and if that name cannot be
+  freed because the system still holds it (the handle was not released at interruption time, and
+  Explorer or an antivirus may be holding it too), from v1.7.4 on it writes under a timestamped
+  temporary name instead, so a leftover file that cannot be deleted never makes a track fail forever.
+- To find out in advance whether some disk is slow: copy a few-hundred-megabyte file onto it once and
+  look at the real speed. A USB stick writing at around 10 MB/s is normal; writing at 1 MB/s or below
+  is usually the concurrent-flash thrash described above (or a failing drive).
+
+## Notes
+
+- It binds `127.0.0.1` by default, has no login and no multi-user support — it is a local tool for
+  personal use.
+- The core only decrypts and uploads nothing; apart from the lyrics and cover endpoints it makes no
+  network requests.
+- Output files are written as `.part` and then renamed, so an interruption never leaves a
+  seemingly complete but broken file behind.
+- Replacing a cover also writes `.part` first and then renames, so a power cut cannot destroy the
+  original file either.
+- A higher "files decoded at once" is faster, but each stream costs a decryption buffer, a file
+  handle and a share of the CPU; 2–4 is plenty on a phone, and beyond that it mostly heats the phone
+  up rather than going faster. Changes take effect immediately, no restart needed.
+  **Exception: on slow storage such as a USB stick or memory card, set it to 1** — several streams
+  writing to the same flash at once drags throughput down to less than a tenth; see "Slow storage"
+  above.

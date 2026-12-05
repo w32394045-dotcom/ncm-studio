@@ -31,6 +31,7 @@ for arch in amd64 arm64; do
   install -m 0644 packaging/windows/start-ncm-studio.bat "$stage/start-ncm-studio.bat"
   install -m 0644 packaging/windows/README-zh.txt "$stage/说明.txt"
   install -m 0644 README.md "$stage/README.md"
+  install -m 0644 README.zh.md "$stage/README.zh.md"
 
   # Zip from inside the directory so the archive has no leading path component:
   # extracting it gives a folder of files rather than a folder in a folder.
