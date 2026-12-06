@@ -231,6 +231,21 @@ node tools/check-static.cjs
   只是没有歌词。以前这里直接返回，于是同一张专辑里有歌词的几首写着专辑名、没歌词的全空着。
   注意**不要**用空 `Lyrics` 调 `SetLyrics` 来实现这件事：空时间轴的含义是「这个文件没有
   歌词」，它会真把已有的歌词清掉；`SetCredit`（`setTags` 的 `nil` 时间轴）才是只写身份。
+- **批量换封面（`/api/cover/batch`）的三条硬规则。** ① 每个 action 都先
+  `rememberOriginal`（内部就是 `inspectCover`）：文件第一次被看到时它当时带的图就是「原版」，
+  批量写之前不做这一步，就等于把文件自己的图覆盖掉、之后再也恢复不了——这正是"批量换成
+  同一张图 → 恢复原版 → 所有歌变成其中某一首的图"的来源，所以 `rememberOriginal` 在
+  `switch action` **之前**跑，upload 也跑。② 恢复读的是**每个文件自己的**封面库
+  （`libraryFor(audioFingerprint)`），拉网易云是**每首按自己的 ID** 查（`officialCoverFor`）；
+  同一批里两个不同文件被认成同一首歌时，第二个返回 `errSameSong` 不动——只有音频指纹相同
+  （同一首的两份拷贝）才允许共用一张图，见 `used` map。③ 原版确实没了（库里没有
+  `IDOriginal`）才回退网易云，结果里 `fellBack` 单独标出来，页面按条数提示。
+- **高级编辑（`tag.SetEntries`）是唯一"按用户写什么就写什么"的写入口。** `tag.Entries`
+  读 FLAC 的整个 Vorbis comment 区块、读 MP3 的文本帧（键是帧 ID）和 TXXX（键是 description）；
+  `SetEntries` 用同一套 `createTemp` + `replaceFile` + `lockRewrite` 重写标签块：FLAC 保留
+  vendor 和 PICTURE/PADDING，MP3 保留非文本帧（APIC/USLT），键里带 `=`/NUL 或空值的行被跳过
+  （空值就是删除）。它**不**走 `applyCredit` 的任何"只填空"规则，也不核对目录——这是它的用途，
+  所以页面保存前必须 `askConfirm` 说明"没列出来的标签会被删掉"。
 - **年份/音轨号/碟号/公司是 `tag.Credit` 的另一半，只填不清。** `Credit` 和 `AudioInfo`
   都有 `Year`/`Track`/`Disc`/`Label`（还有 `Credit.AlbumID`），写进 FLAC 的 `DATE`/
   `TRACKNUMBER`/`DISCNUMBER`/`LABEL` 和 ID3v2.3 的 `TYER`/`TRCK`/`TPOS`/`TPUB`。读回来

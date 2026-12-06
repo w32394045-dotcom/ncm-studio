@@ -226,6 +226,15 @@ func (s *Server) Handler() http.Handler {
 	// The cover page's backfill: one file, one request, driven by the page so
 	// that stopping between two files needs no cancel of its own.
 	mux.HandleFunc("POST /api/cover/fill", s.handleCoverFill)
+	// One image into many files: the cover page's batch write. The editor's
+	// own single-file apply is above; this is the same write repeated.
+	mux.HandleFunc("POST /api/cover/batch", s.handleCoverBatch)
+
+	// The manual tag editor: every field a file carries, readable and writable
+	// as typed. It is the one place the program does not check a value against
+	// the catalogue, because a person typed it.
+	mux.HandleFunc("GET /api/tags", s.handleTagEntries)
+	mux.HandleFunc("POST /api/tags", s.handleTagSet)
 
 	return logRequests(sameOrigin(mux))
 }

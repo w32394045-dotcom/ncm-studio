@@ -283,6 +283,46 @@ candidates (title · artist · album) for you to pick one, and only "Use this" f
 criteria are the same set used by batch cover completion and lyrics filling: when in doubt, nothing is
 written.
 
+### Batch cover changes
+
+Every row on the covers page has a checkbox, and once rows are ticked the toolbar offers three batch
+actions:
+
+- **Set one cover on many** — pick an image and write it into every ticked file.
+- **Pull NetEase covers** — fetch the official artwork **per file**, by that file's own song id (a file
+  with no id is matched by name; a match that is not certain leaves the file alone).
+- **Restore original covers** — put back **each file's own** original artwork.
+
+All three work file by file and report file by file: which one was written, which was not, and why.
+
+**A whole folder is never given one image by accident.** Restore reads each file's own cover library;
+the NetEase pull asks about each file's own song; and if two different files in one batch would be
+matched to the same song (both without a title, say), the second is left alone and reported instead of
+making the folder share a cover. Copies of the same audio (same audio fingerprint) really are two
+copies of one track, and sharing their original is correct.
+
+**A batch cover change cannot lose an original.** Before it writes anything, the batch files each
+file's **current** artwork as that file's original — even a file that has never been opened in the
+editor. So after writing one image over a selection, "Restore original covers" still brings back each
+track's own artwork.
+
+**The catalogue's image is used only when the original is really gone.** A file with no original left
+(an older library, a cleared cover store) falls back to its NetEase cover during a restore, and the
+result says how many files that happened to.
+
+### Advanced edit mode (every tag by hand)
+
+The cover editor has an **"Edit every tag"** button: it lists **every tag** the file carries as
+"tag name — value" rows, all of them editable.
+
+- Change a value, rename a key, **empty a value to delete that tag**, or add a row for any custom tag.
+- Saving writes the block back **exactly as written**: nothing is checked against NetEase, no other
+  field is filled in, and a tag that is not listed is deleted (the page asks first and says so).
+- On FLAC that is the whole Vorbis comment block (composer, genre, replay gain, the encoder line and
+  all); on MP3 it is the text frames and the user-text (TXXX) frames — the cover and the lyrics
+  timeline are not text and are neither shown nor touched.
+- Not one byte of audio data is changed.
+
 ## Lyrics
 
 `.ncm` files contain **no lyrics**, only a song ID (`musicId`). So decryption uses that ID to call

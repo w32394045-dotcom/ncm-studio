@@ -838,6 +838,15 @@ dialog.dlg-wide[open]{
 .coversec-head .spacer{ flex:1 1 auto; }
 .secnote{ font-size:12.5px; color:var(--fg-soft); }
 
+/* The manual tag editor: one row per field, the key on the left and the value
+   on the right. A list rather than a form, because the number of fields is
+   whatever the file happens to carry. */
+.tagrows{ display:flex; flex-direction:column; gap:6px; max-height:52vh; overflow:auto; }
+.tagrow{ display:flex; gap:6px; align-items:center; }
+.tagrow .input{ min-height:34px; }
+.tagrow .tagkey{ flex:0 0 34%; font-family:var(--mono, ui-monospace, monospace); }
+.tagrow .tagval{ flex:1 1 auto; }
+
 .tiles{
   list-style:none; margin:0; padding:0;
   display:flex; gap:12px; flex-wrap:wrap;
@@ -1702,11 +1711,32 @@ dialog.dlg-wide[open]{
           <span data-i18n="covers.fill"></span>
         </button>
         <button class="btn btn-quiet" id="coverFillStop" type="button" hidden data-i18n="covers.fillStop"></button>
+        <!-- Batch cover writes. Three actions, because "what should these
+             tracks show" has three answers: the image the user picked, the
+             catalogue's own artwork, or each file's original back. The last
+             one falls back to the catalogue for a file whose original is gone,
+             and says so in the result. -->
+        <button class="btn" id="coverBatchUpload" type="button">
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-upload"/></svg>
+          <span data-i18n="covers.batchUpload"></span>
+        </button>
+        <button class="btn" id="coverBatchNetease" type="button">
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-download"/></svg>
+          <span data-i18n="covers.batchNetease"></span>
+        </button>
+        <button class="btn" id="coverBatchOriginal" type="button">
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-history"/></svg>
+          <span data-i18n="covers.batchOriginal"></span>
+        </button>
+        <input type="file" id="coverBatchFile" accept="image/jpeg,image/png,image/webp,image/gif" class="sr">
       </div>
       <div class="toolbar tight">
         <svg class="icon icon-sm muted" aria-hidden="true"><use href="#i-search"/></svg>
         <input class="input" id="coverFilter" type="search" autocomplete="off" spellcheck="false"
                style="flex:1 1 200px;min-height:36px" data-i18n-attr="placeholder:covers.search">
+        <button class="btn btn-sm btn-quiet" id="coverSelAll" type="button" data-i18n="source.selectAll"></button>
+        <button class="btn btn-sm btn-quiet" id="coverSelNone" type="button" data-i18n="source.selectNone"></button>
+        <span class="count" id="coverSelNote"></span>
         <span class="count" id="coverCount"></span>
       </div>
       <p class="hint" id="coverFillNote" hidden></p>
@@ -2249,6 +2279,13 @@ dialog.dlg-wide[open]{
             <svg class="icon icon-sm" aria-hidden="true"><use href="#i-trash"/></svg>
             <span data-i18n="cover.remove"></span>
           </button>
+          <!-- Every tag of this file, editable by hand. It is the account's own
+               words: the automatic writers check a value against the catalogue,
+               this one does not. -->
+          <button class="btn btn-sm" id="coverTags" type="button">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#i-edit"/></svg>
+            <span data-i18n="tags.open"></span>
+          </button>
           <input type="file" id="coverFile" accept="image/jpeg,image/png,image/webp,image/gif" class="sr">
         </div>
       </div>
@@ -2293,6 +2330,28 @@ dialog.dlg-wide[open]{
       <ul class="tiles" id="coverHistory"></ul>
       <p class="secnote" id="coverHistoryNone" hidden data-i18n="cover.noHistory"></p>
     </div>
+  </div>
+</dialog>
+
+<dialog id="tags" class="dlg-wide" aria-labelledby="tagsTitle">
+  <div class="dlg-head">
+    <h3 id="tagsTitle" data-i18n="tags.title"></h3>
+    <span class="spacer"></span>
+    <span class="hint mono" id="tagsPath"></span>
+    <button class="iconbtn" id="tagsClose" type="button" aria-label="Close">
+      <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+    </button>
+  </div>
+  <p class="hint" data-i18n="tags.lead"></p>
+  <div class="tagrows" id="tagsRows"></div>
+  <div class="cover-acts">
+    <button class="btn btn-sm" id="tagsAdd" type="button">
+      <svg class="icon icon-sm" aria-hidden="true"><use href="#i-plus"/></svg>
+      <span data-i18n="tags.add"></span>
+    </button>
+    <span class="spacer"></span>
+    <span class="hint" id="tagsNote" hidden></span>
+    <button class="btn btn-sm btn-primary" id="tagsSave" type="button" data-i18n="tags.save"></button>
   </div>
 </dialog>
 
@@ -7184,7 +7243,7 @@ function infoFacts(e) {
 }
 
 /* ── Covers page ────────────────────────────────────────────────────────── */
-const C = { items: [], loaded: false, q: "", rows: new Map() };
+const C = { items: [], loaded: false, q: "", rows: new Map(), selected: new Set(), batch: false };
 
 function coverMatches(e, q) {
   const hay = [e.name, e.title, e.album, (e.artists || []).join(" ")].join(" ").toLowerCase();
@@ -7220,6 +7279,13 @@ function renderCovers() {
 
   list.innerHTML = "";
   C.rows = new Map();
+  // A selection is about files, not about the list on screen: it survives a
+  // filter, but a path that the scan no longer offers is dropped rather than
+  // kept for a batch that would fail on it.
+  const present = new Set(C.items.filter((e) => e.writable).map((e) => e.path));
+  for (const p of Array.from(C.selected)) {
+    if (!present.has(p)) C.selected.delete(p);
+  }
   $("coverEmpty").hidden = items.length > 0;
   list.hidden = items.length === 0;
   for (const e of items) {
@@ -7238,6 +7304,7 @@ function renderCovers() {
     q ? t("covers.noMatch") : t("covers.empty");
   $("coverEmpty").querySelector(".empty-hint").textContent =
     q ? t("covers.noMatchHint") : t("covers.emptyHint");
+  paintCoverSelection();
 }
 
 function buildCoverRow(e) {
@@ -7254,6 +7321,20 @@ function buildCoverRow(e) {
     li.tabIndex = 0;
     li.setAttribute("role", "button");
     li.setAttribute("aria-label", t("covers.open") + " · " + label);
+    // Selection is what the batch actions work on. It has to swallow its own
+    // click, or ticking a box would open the editor for that row.
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.className = "item-check";
+    cb.checked = C.selected.has(e.path);
+    cb.setAttribute("aria-label", t("covers.select") + " · " + label);
+    cb.addEventListener("click", (ev) => ev.stopPropagation());
+    cb.addEventListener("change", () => {
+      if (cb.checked) C.selected.add(e.path);
+      else C.selected.delete(e.path);
+      paintCoverSelection();
+    });
+    li.appendChild(cb);
   }
 
   // The cover is read straight from the file — no library, no manifest — so a
@@ -8028,6 +8109,175 @@ const cover = {
   },
 };
 
+/* ── Batch cover writes ─────────────────────────────────────────────────── */
+// Selecting rows is what makes the three batch actions possible: one image for
+// many files, the catalogue's artwork for many files, or each file's own
+// original back. The selection lives here rather than on the rows so a repaint
+// (a scan, a filter, a language switch) does not lose it.
+
+function coverSelectable() {
+  return C.items.filter((e) => e.writable).map((e) => e.path);
+}
+
+function paintCoverSelection() {
+  const n = C.selected.size;
+  $("coverSelNote").textContent = n ? t("covers.selected", { n: n }) : "";
+  const busy = C.batch;
+  for (const id of ["coverBatchUpload", "coverBatchNetease", "coverBatchOriginal"]) {
+    $(id).disabled = busy || n === 0;
+  }
+  $("coverSelAll").disabled = busy;
+  $("coverSelNone").disabled = busy || n === 0;
+}
+
+// runCoverBatch is one request for the whole selection. Every file is written on
+// its own by the server and reports its own outcome, so the summary here is a
+// count of what actually happened rather than a promise about the batch.
+async function runCoverBatch(action, file) {
+  if (C.batch) return;
+  const paths = Array.from(C.selected);
+  if (!paths.length) {
+    toast(t("covers.batchNone"), "warn");
+    return;
+  }
+  const fd = new FormData();
+  fd.append("action", action);
+  for (const p of paths) fd.append("paths", p);
+  if (file) fd.append("file", file);
+
+  C.batch = true;
+  paintCoverSelection();
+  const prevCount = $("coverCount").textContent;
+  $("coverCount").textContent = t("covers.batchRunning", { n: paths.length });
+  try {
+    const res = await api("/api/cover/batch", { method: "POST", body: fd });
+    let ok = 0;
+    let fell = 0;
+    const failed = [];
+    for (const it of res.items || []) {
+      if (it.ok) {
+        ok++;
+        if (it.fellBack) fell++;
+        // A written cover is a new URL for that row's thumbnail, or the browser
+        // serves the old picture from its own cache.
+        coverBumps.set(it.path, (coverBumps.get(it.path) || 0) + 1);
+        const e = C.items.find((x) => x.path === it.path);
+        if (e) e.hasCover = true;
+      } else {
+        failed.push(it.path);
+      }
+    }
+    if (fell) toast(t("covers.batchFellBack", { n: fell }), "warn");
+    if (failed.length) {
+      toast(t("covers.batchFailed", { ok: ok, n: failed.length, first: baseName(failed[0]) }), "err");
+    } else {
+      toast(t("covers.batchDone", { ok: ok }));
+    }
+  } catch (err) {
+    toast(t("covers.batchError", { msg: err.message }), "err");
+  } finally {
+    C.batch = false;
+    $("coverCount").textContent = prevCount;
+    paintCoverSelection();
+    renderCovers();
+  }
+}
+
+/* ── Manual tag editor ──────────────────────────────────────────────────── */
+// Every field the file carries, as key/value rows. Saving replaces the tag block
+// with what the rows say — the opposite of every automatic write in this program,
+// which is why it asks first.
+const tagEd = { path: "", rows: [], busy: false };
+
+async function openTagEditor(path) {
+  tagEd.path = path;
+  tagEd.rows = [];
+  tagEd.busy = true;
+  $("tagsPath").textContent = baseName(path);
+  $("tagsRows").innerHTML = "";
+  $("tagsNote").hidden = true;
+  if (!$("tags").open) $("tags").showModal();
+  try {
+    const view = await api("/api/tags?path=" + encodeURIComponent(path));
+    tagEd.rows = (view.entries || []).map((e) => ({ key: e.key, value: e.value }));
+    tagEd.busy = false;
+    paintTagRows();
+    if (!view.editable) toast(t("tags.notEditable"), "warn");
+  } catch (err) {
+    tagEd.busy = false;
+    $("tags").close();
+    toast(t("tags.loadFailed", { msg: err.message }), "err");
+  }
+}
+
+function paintTagRows() {
+  const box = $("tagsRows");
+  box.innerHTML = "";
+  tagEd.rows.forEach((row, i) => {
+    const line = document.createElement("div");
+    line.className = "tagrow";
+
+    const k = document.createElement("input");
+    k.className = "input tagkey";
+    k.value = row.key;
+    k.spellcheck = false;
+    k.setAttribute("aria-label", t("tags.key"));
+    k.addEventListener("input", () => { row.key = k.value; });
+
+    const v = document.createElement("input");
+    v.className = "input tagval";
+    v.value = row.value;
+    v.setAttribute("aria-label", t("tags.value"));
+    v.addEventListener("input", () => { row.value = v.value; });
+
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "iconbtn";
+    del.title = t("tags.remove");
+    del.innerHTML = '<svg class="icon icon-sm" aria-hidden="true"><use href="#i-minus"/></svg>';
+    // Removing the row is a removal of the field, which is what an empty row
+    // cannot express once the key is gone.
+    del.addEventListener("click", () => {
+      tagEd.rows.splice(i, 1);
+      paintTagRows();
+    });
+
+    line.append(k, v, del);
+    box.appendChild(line);
+  });
+}
+
+async function saveTagEditor() {
+  if (tagEd.busy) return;
+  const entries = tagEd.rows
+    .map((r) => ({ key: String(r.key || "").trim(), value: String(r.value || "") }))
+    .filter((r) => r.key !== "");
+  const ok = await askConfirm({
+    title: t("tags.save"),
+    body: t("tags.confirm", { n: entries.length }),
+    confirmText: t("tags.save"),
+  });
+  if (!ok) return;
+  tagEd.busy = true;
+  try {
+    const view = await api("/api/tags", {
+      method: "POST",
+      body: JSON.stringify({ path: tagEd.path, entries: entries }),
+    });
+    tagEd.rows = (view.entries || []).map((e) => ({ key: e.key, value: e.value }));
+    paintTagRows();
+    $("tagsNote").hidden = false;
+    $("tagsNote").textContent = t("tags.saved", { n: tagEd.rows.length });
+    coverBumps.set(tagEd.path, (coverBumps.get(tagEd.path) || 0) + 1);
+    refreshCoverRow(tagEd.path);
+    renderCovers();
+  } catch (err) {
+    toast(t("tags.saveFailed", { msg: err.message }), "err");
+  } finally {
+    tagEd.busy = false;
+  }
+}
+
 $("coverClose").addEventListener("click", () => $("cover").close());
 // The dialog can be closed while a request is still in flight — the busy state
 // does not freeze the window — so the row is repainted once more when it goes
@@ -8050,6 +8300,38 @@ $("coverRemove").addEventListener("click", async () => {
     confirmText: t("cover.remove"),
   });
   if (ok) cover.remove();
+});
+
+// The tag editor belongs to the file the cover dialog is showing. Closing that
+// dialog first keeps one modal on screen at a time.
+$("coverTags").addEventListener("click", () => {
+  const path = cover.path;
+  if (!path) return;
+  $("cover").close();
+  openTagEditor(path);
+});
+$("tagsClose").addEventListener("click", () => $("tags").close());
+$("tagsAdd").addEventListener("click", () => {
+  tagEd.rows.push({ key: "", value: "" });
+  paintTagRows();
+});
+$("tagsSave").addEventListener("click", saveTagEditor);
+
+$("coverBatchUpload").addEventListener("click", () => $("coverBatchFile").click());
+$("coverBatchFile").addEventListener("change", () => {
+  const file = $("coverBatchFile").files && $("coverBatchFile").files[0];
+  $("coverBatchFile").value = "";
+  if (file) runCoverBatch("upload", file);
+});
+$("coverBatchNetease").addEventListener("click", () => runCoverBatch("netease"));
+$("coverBatchOriginal").addEventListener("click", () => runCoverBatch("original"));
+$("coverSelAll").addEventListener("click", () => {
+  for (const p of coverSelectable()) C.selected.add(p);
+  renderCovers();
+});
+$("coverSelNone").addEventListener("click", () => {
+  C.selected.clear();
+  renderCovers();
 });
 
 
