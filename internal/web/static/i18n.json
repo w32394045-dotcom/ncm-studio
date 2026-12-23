@@ -652,7 +652,8 @@
     "ip.busySettings": "保存设置…",
     "ip.busyClear": "清除订阅与节点…",
     "ip.clearTitle": "删除订阅",
-    "ip.clearConfirm": "会从本机删掉订阅链接、所有节点与用过的 IP 记录，并停用 IP 池。之后网易云请求改回直连。继续？"
+    "ip.clearConfirm": "会从本机删掉订阅链接、所有节点与用过的 IP 记录，并停用 IP 池。之后网易云请求改回直连。继续？",
+    "ip.testedZero": "没有测到任何节点：{msg}"
   },
   "zh-TW": {
     "app.name": "NCM Studio",
@@ -1307,7 +1308,8 @@
     "ip.busySettings": "儲存設定…",
     "ip.busyClear": "清除訂閱與節點…",
     "ip.clearTitle": "刪除訂閱",
-    "ip.clearConfirm": "會從本機刪掉訂閱連結、所有節點與用過的 IP 記錄，並停用 IP 池。之後網易雲請求改回直連。繼續？"
+    "ip.clearConfirm": "會從本機刪掉訂閱連結、所有節點與用過的 IP 記錄，並停用 IP 池。之後網易雲請求改回直連。繼續？",
+    "ip.testedZero": "沒有測到任何節點：{msg}"
   },
   "en": {
     "app.name": "NCM Studio",
@@ -1962,7 +1964,8 @@
     "ip.busySettings": "Saving…",
     "ip.busyClear": "Clearing the subscription and nodes…",
     "ip.clearTitle": "Delete subscription",
-    "ip.clearConfirm": "This removes the subscription link, every node and the IP history from this machine, and turns the pool off. NetEase requests go direct again. Continue?"
+    "ip.clearConfirm": "This removes the subscription link, every node and the IP history from this machine, and turns the pool off. NetEase requests go direct again. Continue?",
+    "ip.testedZero": "No node was tested: {msg}"
   },
   "ja": {
     "app.name": "NCM Studio",
@@ -2617,7 +2620,8 @@
     "ip.busySettings": "保存中…",
     "ip.busyClear": "購読とノードを削除中…",
     "ip.clearTitle": "購読を削除",
-    "ip.clearConfirm": "購読リンク、すべてのノード、使用した IP の記録をこの端末から削除し、IP プールを無効にします。以後 NetEase へのリクエストは直接接続に戻ります。続けますか？"
+    "ip.clearConfirm": "購読リンク、すべてのノード、使用した IP の記録をこの端末から削除し、IP プールを無効にします。以後 NetEase へのリクエストは直接接続に戻ります。続けますか？",
+    "ip.testedZero": "テストできたノードがありません：{msg}"
   },
   "ko": {
     "app.name": "NCM Studio",
@@ -3272,6 +3276,7 @@
     "ip.busySettings": "저장 중…",
     "ip.busyClear": "구독과 노드를 지우는 중…",
     "ip.clearTitle": "구독 삭제",
-    "ip.clearConfirm": "이 컴퓨터에서 구독 링크, 모든 노드, 사용한 IP 기록을 지우고 IP 풀을 끕니다. 이후 NetEase 요청은 다시 직접 연결됩니다. 계속할까요?"
+    "ip.clearConfirm": "이 컴퓨터에서 구독 링크, 모든 노드, 사용한 IP 기록을 지우고 IP 풀을 끕니다. 이후 NetEase 요청은 다시 직접 연결됩니다. 계속할까요?",
+    "ip.testedZero": "측정된 노드가 없습니다: {msg}"
   }
 }

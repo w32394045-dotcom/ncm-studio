@@ -269,8 +269,12 @@ node tools/check-static.cjs
   （`cover.go` / `coverfill.go` / `tags.go`）的 `cover.FetchOfficial(ctx, nil, id)` 改成
   `s.ipPoolHTTPClient()`。**不要加监听端口/系统代理/TUN**：`Manager.rebuildLocked` 用
   `box.New` + `include.Context` 起一个只有 outbounds + selector 的实例，HTTP 请求的
-  `DialContext` 直接调 outbound 的 `DialContext`；`with_quic` tag（CI 的 build 命令已加）才
-  注册 hysteria2/tuic，本地不带 tag 编译能过但这两类节点会在建 box 时失败。
+  `DialContext` 直接调 outbound 的 `DialContext`；发布构建和 CI 测试必须带
+  `-tags "with_quic with_utls"`：`with_quic` 注册 hysteria2/tuic，`with_utls` 注册
+  reality 和带 `fp` 的 uTLS 指纹。v1.7.9 只带了 `with_quic`，用户 50 个
+  vless+ws+tls+utls(chrome) 节点保存成功但启动 box 时 `initialize outbound[0]: uTLS is not
+  included in this build`，随后 Test 队列为空显示「0 可用 0 失效」。`internal/ippool/utls_test.go`
+  （`//go:build with_utls`）用一条这种链接建 box 防回归；CI 的 host test 也带这两个 tag。
   `poolOn()` 为真时**绝不直连**；`Rotator.roundTrip` 在发请求前删 `Cookie`（池模式不带
   `MUSIC_U`），读响应体判 `code` 405/406 或 HTTP 429（读完必须把 `Body` 换回新 reader，
   否则调用方读到空体）。限流 → `markLimited`（该出口 IP 与共享它的节点都设

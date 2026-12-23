@@ -9309,7 +9309,14 @@ async function ipAction(path, body, busyKey, quiet) {
     const out = await post(path, body || {});
     IPP.state = out.state || out;
     if (out.test) {
-      toast(t("ip.tested", { alive: out.test.alive, dead: out.test.dead }), out.test.alive ? "ok" : "err");
+      // "0 tested" is not "0 alive": it means no node entered the probe at
+      // all, usually because sing-box would not start. Show why, instead of a
+      // toast that looks like every node failed.
+      if (out.test.tested === 0 && IPP.state && IPP.state.lastError) {
+        toast(t("ip.testedZero", { msg: IPP.state.lastError }), "err");
+      } else {
+        toast(t("ip.tested", { alive: out.test.alive, dead: out.test.dead }), out.test.alive ? "ok" : "err");
+      }
     } else if (out.import) {
       const im = out.import;
       if (path === "/api/ip/refetch") toast(t("ip.refetchedNew", { n: im.added, total: im.total }), im.added ? "ok" : "warn");

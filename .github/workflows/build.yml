@@ -95,7 +95,7 @@ jobs:
       - name: vet and test (host)
         run: |
           go vet ./...
-          go test -count=1 ./...
+          go test -tags "with_quic with_utls" -count=1 ./...
       - name: compile for android/arm64
         env:
           GOOS: android
@@ -104,16 +104,79 @@ jobs:
         run: |
           go vet ./...
           # The IP pool embeds sing-box; with_quic registers hysteria2 / tuic.
-          go build -tags with_quic ./...
+          go build -tags "with_quic with_utls" ./...
           echo "android/arm64 compiles"
       - name: static front-end check
         run: node tools/check-static.cjs
       - name: workflow check
         run: node tools/check-workflows.cjs
 
-  # ── the ten single-file binaries ──────────────────────────────────────────
-  binaries:
+  # ── the ten single-file binaries — one runner per platform ────────────────
+  #
+  # Each target used to be compiled one after another inside one job.  With
+  # sing-box embedded a cold compile takes minutes, so all ten now run as
+  # parallel legs of this matrix.  A leg only compiles and identifies its one
+  # binary; the `binaries` job below collects them and packages Windows.
+  compile:
     needs: [version, test]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { out: ncm-studio-linux-amd64,     goos: linux,   goarch: amd64, goarm: "",  what: "x86-64" }
+          - { out: ncm-studio-linux-arm64,     goos: linux,   goarch: arm64, goarm: "",  what: "ARM aarch64" }
+          - { out: ncm-studio-linux-arm,       goos: linux,   goarch: arm,   goarm: "7", what: "ARM, EABI5" }
+          - { out: ncm-studio-windows-amd64.exe, goos: windows, goarch: amd64, goarm: "", what: "PE32+" }
+          - { out: ncm-studio-windows-arm64.exe, goos: windows, goarch: arm64, goarm: "", what: "PE32+" }
+          - { out: ncm-studio-darwin-amd64,    goos: darwin,  goarch: amd64, goarm: "",  what: "Mach-O 64-bit x86_64" }
+          - { out: ncm-studio-darwin-arm64,    goos: darwin,  goarch: arm64, goarm: "",  what: "Mach-O 64-bit arm64" }
+          - { out: ncm-studio-freebsd-amd64,   goos: freebsd, goarch: amd64, goarm: "",  what: "FreeBSD" }
+          - { out: ncm-studio-freebsd-arm64,   goos: freebsd, goarch: arm64, goarm: "",  what: "FreeBSD" }
+          - { out: ncm-studio-android-arm64,   goos: android, goarch: arm64, goarm: "",  what: "ARM aarch64" }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26"
+          cache: true
+
+      - name: compile ${{ matrix.out }}
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
+          OUT: ${{ matrix.out }}
+          WHAT: ${{ matrix.what }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          # -trimpath so the binary carries no build-machine paths, and -s -w to
+          # drop the symbol table: a release binary is not a debugging artifact.
+          LDFLAGS="-s -w -X main.buildVersion=${VERSION} -X main.buildCommit=${GITHUB_SHA::8}"
+          echo "stamping ${OUT} (${GOOS}/${GOARCH}${GOARM:+ v$GOARM}) as ${VERSION}"
+          # -tags with_quic registers hysteria2 / tuic in the embedded sing-box.
+          env CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+            ${GOARM:+GOARM="$GOARM"} \
+            go build -tags "with_quic with_utls" -trimpath -ldflags "$LDFLAGS" -o "dist/${OUT}" .
+          # file(1) says what architecture the binary really is; WHAT is only
+          # the answer this leg expects.
+          got="$(file -b "dist/${OUT}")"
+          case "$got" in
+            *"$WHAT"*) echo "ok   dist/${OUT}: ${WHAT}" ;;
+            *) echo "FAIL dist/${OUT}: expected ${WHAT}, got $got"; exit 1 ;;
+          esac
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: bin-${{ matrix.out }}
+          path: dist/${{ matrix.out }}
+          if-no-files-found: error
+
+  # ── collect the ten binaries, package Windows, checksum ───────────────────
+  binaries:
+    needs: [version, test, compile]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -122,76 +185,23 @@ jobs:
           go-version: "1.26"
           cache: true
 
-      - name: cross-compile every platform
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          # -trimpath so the binary carries no build-machine paths, and -s -w to
-          # drop the symbol table: a release binary is not a debugging artifact.
-          LDFLAGS="-s -w -X main.buildVersion=${VERSION} -X main.buildCommit=${GITHUB_SHA::8}"
-          echo "stamping version ${VERSION}"
-          # goos goarch goarm: a blank goarm means none.
-          while read -r goos goarch goarm; do
-            [ -n "${goos:-}" ] || continue
-            out="dist/ncm-studio-${goos}-${goarch}"
-            echo "── ${goos}/${goarch}${goarm:+ v$goarm}"
-            # env(1) rather than a bare FOO=bar prefix: a prefix only counts as
-            # an assignment when it is written literally, so an unquoted
-            # expansion of "GOARM=7" is looked up as a command by the shell.
-            env CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-              ${goarm:+GOARM="$goarm"} \
-              go build -tags with_quic -trimpath -ldflags "$LDFLAGS" -o "$out" .
-            # Windows gets the extension that makes it double-clickable.
-            [ "$goos" = "windows" ] && mv "$out" "${out}.exe"
-          done <<'TARGETS'
-          linux amd64
-          linux arm64
-          linux arm 7
-          windows amd64
-          windows arm64
-          darwin amd64
-          darwin arm64
-          freebsd amd64
-          freebsd arm64
-          android arm64
-          TARGETS
-          echo
-          ls -lh dist
-          test -n "$VERSION" || { echo "no version was resolved"; exit 1; }
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: bin-*
+          path: dist
+          merge-multiple: true
 
-      - name: check every binary is the architecture it claims
+      - name: the linux build runs and reports its version
         run: |
           set -e
-          fail=0
-          check() {
-            want="$1"; f="$2"
-            got="$(file -b "$f")"
-            case "$got" in
-              *"$want"*) echo "ok   $f: $want" ;;
-              *) echo "FAIL $f: expected $want, got $got"; fail=1 ;;
-            esac
-          }
-          check "x86-64"        dist/ncm-studio-linux-amd64
-          check "ARM aarch64"   dist/ncm-studio-linux-arm64
-          check "ARM, EABI5"    dist/ncm-studio-linux-arm
-          check "PE32+"         dist/ncm-studio-windows-amd64.exe
-          check "PE32+"         dist/ncm-studio-windows-arm64.exe
-          check "Mach-O 64-bit x86_64" dist/ncm-studio-darwin-amd64
-          check "Mach-O 64-bit arm64"  dist/ncm-studio-darwin-arm64
-          check "FreeBSD"       dist/ncm-studio-freebsd-amd64
-          check "FreeBSD"       dist/ncm-studio-freebsd-arm64
-          check "ARM aarch64"   dist/ncm-studio-android-arm64
-          echo "── the linux build runs and reports its version"
+          ls -lh dist
           chmod +x dist/ncm-studio-linux-amd64
           ./dist/ncm-studio-linux-amd64 -version
-          exit $fail
 
       # makensis cross-compiles the Windows setup .exe on Linux, which is what
       # makes a real installer possible here: no wine, no Windows runner, no
-      # container. The binaries job already sets Go up, which the icon generator
-      # that packaging/windows/make-setup.sh runs needs.
+      # container. The setup-go above is what the icon generator run by
+      # packaging/windows/make-setup.sh needs.
       - name: install NSIS (the setup .exe compiler)
         run: |
           sudo apt-get update
@@ -215,7 +225,6 @@ jobs:
             dist/ncm-studio-*
             dist/checksums.txt
           if-no-files-found: error
-
   # ── the setup .exe, installed on a real Windows machine ───────────────────
   #
   # makensis is what makes building a Windows installer on Linux possible, but

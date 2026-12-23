@@ -88,6 +88,22 @@ cat <<'EOF'
 
 ## 这一版里有什么
 
+- **修 IP 池的启动失败（v1.7.9 的 hotfix）：发布构建补上 sing-box 的 `with_utls` 标签。**
+  v1.7.9 里的内嵌 sing-box 只带了 `with_quic`，遇到用 uTLS 指纹的节点（vless / vmess / trojan
+  很常见；实测你的订阅里 50 个 vless+ws+tls+chrome 指纹的节点全是）会在池启动时报
+  `initialize outbound[0]: uTLS is not included in this build, rebuild with -tags with_utls`，
+  于是导入成功却「测完了：0 个可用、0 个失效」。**节点不用重新导入**：装上这一版，已有
+  `ippool.json` 的 50 个节点直接可用；点「测延迟 / 找活节点」就会开始测。
+- 同时把这类失败说明白：一个节点都没测到时，红色提示会直接显示 sing-box 的实际报错，不再只写
+  「0 个可用、0 个失效」。
+- 从这一版起 10 个平台改为 GitHub Actions **并行**编译（每个平台一台 runner）；正式发布和
+  CI 测试的构建标签都从 `with_quic` 改为 `with_quic with_utls`。
+- 上一版内容也在：内嵌 sing-box 的 IP 池（订阅导入、测延迟 + 出口 IP、405 自动换 IP、冷却与
+  历史、可选自动重拉——3 / 5 / 10 次或无限）。
+- 文档：README 顶部更新为当前全部功能，Build 命令改为带这两个 tag；GitHub 仓库简介更新。
+
+## 上一版（v1.7.9）里有什么
+
 - **新增「IP 池」页：订阅节点内嵌进主程序，用软件自己的出口 IP 轮换绕开网易云限流。** 内嵌
   sing-box 1.14.11（Go 库，编译进同一个 exe）——**只给本程序的网易云请求（搜索、歌词、歌曲
   详情、专辑、封面）代，不监听端口、不装系统代理、不开 TUN、不要管理员权限**，其它软件完全

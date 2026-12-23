@@ -2,22 +2,43 @@
 
 [中文](README.zh.md) | [English](README.md)
 
-网易云音乐 `.ncm` 解密工具，Go 单文件二进制，自带网页界面。
+Go 单文件二进制，自带网页界面：把你自己的网易云音乐 `.ncm` 解密成带完整标签和封面的
+FLAC / MP3，再把曲库整理得干净、能正常播放——一切都在你自己的电脑上完成。
 
-解密音频的同时会把歌词抓下来、**直接写进音乐文件本身**（FLAC 写 Vorbis comment，
-MP3 写 ID3v2），并可选生成同名 `.lrc`。
+**它能做什么**
+
+- **`.ncm` → FLAC / MP3**：复制音频的同时一次写好标签——标题、歌手、专辑、年份、音轨号/碟号、
+  唱片公司、封面，以及按歌曲 ID 抓下来的歌词；可选在旁边写同名 `.lrc`。
+- **补信息**：向网易云查缺的 ID / 标题 / 歌手 / 专辑 / 年份 / 音轨号 / 碟号 / 唱片公司。
+  「只补缺的」绝不替换文件已有的值；「快速模式」在并列候选时直接写第一个，不开则停下来让你挑。
+- **歌词与翻译**：事后补歌词、`.lrc` 导入导出、用兼容 OpenAI 的模型翻译歌词（意译 / 直译两套）。
+- **封面**：单个文件看封面、上传、拉官方封面、删除；批量：一张图写到多首、每首按自己的歌曲 ID
+  拉自己的官方封面、每首恢复自己的原版（批量写之前会记住每个文件自己的原版）。
+- **专辑**：按文件里的网易云专辑编号分组，把 `ALBUMARTIST` 统一成网易云这张专辑自己的专辑艺人，
+  播放器不再把一张专辑画成好几张卡；每首歌自己的 `ARTIST` 不动。
+- **高级编辑**：把一个文件的全部标签列成可改的「标签名 — 内容」，按你写的原样保存（独立标签页，
+  封面编辑器里也能进）。
+- **IP 池**：导入自己的代理订阅，内嵌 sing-box **只给本程序**的网易云请求当出口，网易云回
+  405/406 就自动换出口 IP；池用完可手动勾选重拉订阅。不装系统代理、不开 TUN。
+- **慢盘友好**：一次只写一路，U 盘才跑得满；残留的 `.part` 会清理并重试。
+- **开箱即用**：Windows 安装包与免安装 zip、Linux / macOS / FreeBSD 单文件、`.deb`、AppImage；
+  界面支持简中 / 繁中 / 英文 / 日文 / 韩文。除网易云查询和可选的翻译服务外，数据不出本机。
 
 ## 编译
 
 ```bash
-go build -ldflags "-X main.buildVersion=1.0.0" -o ncmstudio .
+go build -tags "with_quic with_utls" -ldflags "-X main.buildVersion=1.0.0" -o ncmstudio .
 ```
+
+这两个 tag 是给 IP 池用的内嵌 sing-box 的：`with_quic` 注册 hysteria2 / tuic，`with_utls`
+注册多数 vless / vmess / trojan 节点要用的 uTLS 指纹。发布产物两个都带。除此之外不需要 cgo，
+也不需要额外的工具链。
 
 交叉编译到手机（在电脑上执行）：
 
 ```bash
 GOOS=android GOARCH=arm64 CGO_ENABLED=0 \
-  go build -ldflags "-X main.buildVersion=1.0.0" -o ncmstudio .
+  go build -tags "with_quic with_utls" -ldflags "-X main.buildVersion=1.0.0" -o ncmstudio .
 ```
 
 ## 运行
@@ -29,7 +50,7 @@ GOOS=android GOARCH=arm64 CGO_ENABLED=0 \
 ./ncmstudio -version
 ```
 
-打开 <http://127.0.0.1:8080> 即可使用。
+打开程序打印的地址（启动日志里的 `open http://…`），或你用 `-port` 指定的端口。
 
 不带 `-port` 时，界面端口从 **8000–9000** 里随机挑一个空闲的（程序照旧自己打开浏览器，
 地址看启动日志 `open http://…` 那一行），不会因为 8080 被别人占着就挪到你不知道的地方。

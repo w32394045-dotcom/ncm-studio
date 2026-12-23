@@ -2,22 +2,53 @@
 
 [English](README.md) | [中文](README.zh.md)
 
-A decryptor for NetEase Cloud Music `.ncm` files: a single Go binary with a built-in web UI.
+A single Go binary with a built-in web UI for the music you own: decrypt your NetEase Cloud Music
+`.ncm` files into FLAC / MP3 with their metadata and artwork, then keep the library tidy and
+playable — all from your own machine.
 
-While decrypting, it also fetches the lyrics and **writes them into the audio file itself** (Vorbis
-comments for FLAC, ID3v2 for MP3), and can optionally drop a matching `.lrc` next to it.
+**What it does**
+
+- **Decrypt `.ncm` → FLAC / MP3** — audio is copied and the tags are written in one pass: title,
+  artist, album, year, track/disc number, label, cover, and the lyrics fetched by song id. A
+  matching `.lrc` can be written beside the file.
+- **Fill in the tags** — look up missing ID / title / artist / album / year / track / disc / label
+  from NetEase. *Fill in only what is missing* never replaces a value the file already has; quick
+  mode writes the first candidate instead of stopping on a tie, while ties otherwise wait for your
+  choice.
+- **Lyrics & translation** — fill in lyrics after the fact, import/export `.lrc`, and translate with
+  an OpenAI-compatible model (loose or literal style).
+- **Covers** — per file: view, upload, pull the official artwork, remove. Batch: upload one image
+  to many files, pull each file's own official cover, restore each file's own original; the
+  original is remembered before any batch write.
+- **Albums** — group by the album id the files carry and unify `ALBUMARTIST` to the release's own
+  credit, so a player stops drawing one album as several cards. Track-level `ARTIST` is left alone.
+- **Advanced edit** — every tag of a file as an editable key/value list, saved exactly as typed
+  (its own tab, also reachable from the cover editor).
+- **IP pool** — import your own proxy subscription; the embedded sing-box carries this app's
+  NetEase requests (and only this app's) and rotates the egress IP when NetEase answers 405/406,
+  with an opt-in subscription refetch when the pool runs dry. No system proxy, no TUN.
+- **Sensible on slow disks** — one write stream at a time saturates a USB stick; leftover `.part`
+  files are cleaned up and retried.
+- **Runs out of the box** — Windows installer and portable zip, Linux / macOS / FreeBSD binaries,
+  `.deb` and AppImage; the UI speaks Simplified / Traditional Chinese, English, Japanese and Korean.
+  Nothing leaves the machine except the NetEase lookups and the optional translation service.
 
 ## Build
 
 ```bash
-go build -ldflags "-X main.buildVersion=1.0.0" -o ncmstudio .
+go build -tags "with_quic with_utls" -ldflags "-X main.buildVersion=1.0.0" -o ncmstudio .
 ```
+
+Those two tags matter to the embedded sing-box used by the IP pool: `with_quic` registers
+hysteria2 / tuic, and `with_utls` registers the uTLS fingerprints that most vless / vmess / trojan
+nodes need. Every release artifact is built with both. Apart from that, nothing needs cgo or a
+toolkit.
 
 Cross-compiling for a phone (run this on a computer):
 
 ```bash
 GOOS=android GOARCH=arm64 CGO_ENABLED=0 \
-  go build -ldflags "-X main.buildVersion=1.0.0" -o ncmstudio .
+  go build -tags "with_quic with_utls" -ldflags "-X main.buildVersion=1.0.0" -o ncmstudio .
 ```
 
 ## Run
@@ -29,7 +60,7 @@ GOOS=android GOARCH=arm64 CGO_ENABLED=0 \
 ./ncmstudio -version
 ```
 
-Then open <http://127.0.0.1:8080>.
+Then open the address the program prints (`open http://…`), or the port you passed with `-port`.
 
 Without `-port`, the UI port is picked at random from **8000–9000** (the program still opens the
 browser itself; the address is the `open http://…` line in the startup log), so it never moves
