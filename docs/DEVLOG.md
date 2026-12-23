@@ -44,7 +44,14 @@
 - 已实测（本机）：带两个 tag 的单测通过（见上）；`check-static.cjs`、workflow 检查、YAML 解析。
 - 待真机：用户装上 v1.7.10 后点「测延迟」看 50 个节点是否真的能经 uTLS 节点连到网易云
   （本会话未用真实节点连接）。
-- 待补：v1.7.10 的 commit / tag / CI / release 校验结果（发布后补本节）。
+### v1.7.10 发版结果（已实测）
+
+- commit `a358782`（`ip pool: build with uTLS so uTLS nodes start the box (v1.7.10 hotfix)`），tag `v1.7.10`。
+- CI run `51342849450` **success**：21:22:59 建 run → 21:25:57 `test`（带 `with_quic with_utls`）通过 → 21:27:20 **10 个 `compile` matrix legs 全部 success**（约 2 分钟，不再串行）→ 21:27:47 `binaries` 收集/打包开始、21:29:09 success → `windows-setup` success、`linux-packages` success → 21:31:30 `release` success。全程约 **8.5 分钟**（v1.7.9 修复后那次约 13 分钟）。
+- Release `v1.7.10`：release id `494634501`，17 assets，非草稿、非 prerelease；notes 含 `with_utls` 与 hotfix 说明。
+- 产物校验：`ncm-studio-1.7.10-windows-amd64-setup.exe` sha256 `838372a12cc712e013560e2755f95faac95d0a9af7a59e37cb1486482107738d`，与 `checksums.txt` 一致；ProductVersion / FileVersion = **1.7.10**。
+- 测试带 tag 后，`internal/ippool/utls_test.go` 的 `TestVlessWebsocketTLSWithUTLSStartsTheBox` 在 CI 的 host test 环节执行并通过（v1.7.9 没有这个标签，所以当时测试也没暴露）。
+- 链接：https://github.com/w32394045-dotcom/ncm-studio/releases/tag/v1.7.10
 - 备注：v1.7.9 的 release 仍在线且标签不移动（用户装 v1.7.9 已复现该问题）；v1.7.10 为修复版。
 ## v1.7.9 · IP 池（内嵌 sing-box）+ 发布记录
 
@@ -182,7 +189,7 @@ ippool 用例覆盖（`internal/ippool/ippool_test.go`）：
 
 ## 待办 / 下一轮候选
 
-1. （用户 2026-12-23 建议）**把 CI 的 10 个平台拆成 matrix 并行跑**，不要串行等 30–40 分钟。⚠️ 截至本节写成时未改（本次发布用串行成功）。改完需用 `workflow_dispatch`（`publish=false`）实测一次再用于下个 tag。
+1. ~~把 CI 的 10 个平台拆成 matrix 并行跑~~ —— 已在 v1.7.10 完成并在 run `51342849450` 实跑成功（10 legs 约 2 分钟）。
 2. 用用户的真实订阅实测 IP 池（节点协议兼容、出口 IP 去重、405→换 IP 是否成功、冷却时长）。
 3. 视需要加 Clash YAML 解析。
 4. 用 `with_quic` 之外的无 tag 本地构建：可考虑在解析阶段识别 qUIc 节点不可用时明确跳过而不是让 box 起不来。
