@@ -427,3 +427,42 @@ func TestAlbumTrackListFallback(t *testing.T) {
 		t.Error("the album's own list was used even though the top-level one was present")
 	}
 }
+
+// The release's own artist credit is what ALBUMARTIST is written from. It must
+// come from album.artists — not from any track's performer list — and fall back
+// to album.artist only when no array is present.
+func TestAlbumReadsTheReleaseArtistCredit(t *testing.T) {
+	body := `{
+	  "code": 200,
+	  "album": {
+	    "id": 158330259, "name": "Soundtrack", "publishTime": 1672934400000,
+	    "artists": [{"id": 1, "name": " 阿知波大輔 "}, {"id": 2, "name": "桶狭間ありさ"}]
+	  },
+	  "songs": [{"id": 1, "no": 1, "disc": 1}]
+	}`
+	c := albumStub(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, body)
+	})
+	a, err := c.Album(context.Background(), 158330259)
+	if err != nil || a == nil {
+		t.Fatalf("Album: %v, %v", a, err)
+	}
+	if got := a.ArtistText(); got != "阿知波大輔, 桶狭間ありさ" {
+		t.Errorf("ArtistText() = %q", got)
+	}
+
+	fallback := `{
+	  "code": 200,
+	  "album": {"id": 172240, "name": "Yo-Yo Ma Plays Ennio Morricone", "artist": {"id": 38858, "name": "马友友"}}
+	}`
+	c2 := albumStub(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, fallback)
+	})
+	b, err := c2.Album(context.Background(), 172240)
+	if err != nil || b == nil {
+		t.Fatalf("Album fallback: %v, %v", b, err)
+	}
+	if got := b.ArtistText(); got != "马友友" {
+		t.Errorf("ArtistText() fallback = %q", got)
+	}
+}

@@ -711,6 +711,10 @@ type AudioInfo struct {
 	Title   string
 	Artists []string
 	Album   string
+	// AlbumArtist is the release-level credit the album's tracks share (the
+	// ALBUMARTIST comment / TPE2 frame). It is the field players group an
+	// album by, and the one a per-track artist list must never be put in.
+	AlbumArtist string
 
 	// The release's own description, read the tolerant way; see fields.go.
 	// All four are zero or empty when the file does not carry a usable value,
@@ -786,6 +790,7 @@ func Inspect(path string) (*AudioInfo, error) {
 				}
 				info.Title, _ = c.get("TITLE")
 				info.Album, _ = c.get("ALBUM")
+				info.AlbumArtist, _ = c.get("ALBUMARTIST")
 				info.Year = yearFromComments(c)
 				info.Track = trackFromComments(c)
 				info.Disc = discFromComments(c)
@@ -827,6 +832,8 @@ func Inspect(path string) (*AudioInfo, error) {
 				info.Artists = append(info.Artists, splitArtists(decodeTextFrame(fr.Body))...)
 			case frameAlbum:
 				info.Album = decodeTextFrame(fr.Body)
+			case frameAlbumArtist:
+				info.AlbumArtist = decodeTextFrame(fr.Body)
 			case frameYear:
 				info.Year = parseYear(decodeTextFrame(fr.Body))
 			case frameRecordingTime:

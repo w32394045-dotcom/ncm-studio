@@ -124,7 +124,7 @@ decided again, and when the two disagreed you got "chose overwrite but it ran as
 
 ## Web interface
 
-Nine tabs:
+Eleven tabs:
 
 - **Convert** — three directory cards at the top, one click to change any of them. Choose a directory,
   scan, tick, start; progress is pushed per row over SSE and can be stopped at any time. `.ncm` files
@@ -195,6 +195,12 @@ Nine tabs:
   correspond one-to-one exactly.
 - **Covers** — look at and replace covers file by file, or complete the missing ones by name (see
   below).
+- **Albums** — groups the files by the NetEase album id they carry and shows why a player draws
+  several cards for one release: the distinct `ALBUMARTIST` values on its files. "Unify this
+  album" / "Unify all" writes the catalogue's album-level artist to every track of the release
+  (see "One album shown as several cards").
+- **Advanced edit** — every tag of a file as editable "key — value" rows (see "Advanced edit
+  mode"); the same editor is also reachable from inside the cover editor.
 - **Files** — browse the disk, rename, delete, download, or make a directory the scan source. On
   Windows every partition is its own entry (a row of drive letters at the top, and the first crumb is
   the drive letter itself), so D:, E:, external hard disks and phone USB sticks can all be entered
@@ -312,8 +318,9 @@ result says how many files that happened to.
 
 ### Advanced edit mode (every tag by hand)
 
-The cover editor has an **"Edit every tag"** button: it lists **every tag** the file carries as
-"tag name — value" rows, all of them editable.
+**Advanced edit** is a tab of its own: choose a folder, scan, and press **"Edit every tag"** on
+any writable file. The same button is also inside the cover editor. The dialog lists **every tag**
+the file carries as "tag name — value" rows, all of them editable.
 
 - Change a value, rename a key, **empty a value to delete that tag**, or add a row for any custom tag.
 - Saving writes the block back **exactly as written**: nothing is checked against NetEase, no other
@@ -440,6 +447,44 @@ rather than written into the file.
 **Genre/style**: NetEase's public endpoints have no such field (an album's `tags` is empty in
 practice), so none is written. The only thing that comes close, `equalizers`, is a coarse
 classification for EQ presets with sparse coverage (pop/rock/dance/live) and cannot stand in for genre.
+
+## One album shown as several cards: the album artist
+
+A player groups its album cards by **(album, album artist)** — `ALBUM` plus `ALBUMARTIST`
+(ID3 `TPE2` on MP3). On a soundtrack or a collection the tracks' own `ARTIST` lists legitimately
+differ from track to track (the soloist, the composer, the orchestra), but the album-level credit
+must be one value for the whole release. When `ALBUMARTIST` was filled from each track's own
+artist list, `ALBUM` and the album id stayed identical while the album broke into as many cards as
+there were different lists. That is a tagging problem, not a player problem.
+
+Two things now keep the album artist consistent:
+
+- **New conversions** write `ALBUMARTIST` / `TPE2` from the catalogue's own release-level credit
+  (`album.artists` on `api/v1/album/<id>`, not any track's `ar`). Every track of the same album
+  gets the same string.
+- **The Albums tab** repairs an existing library. It scans the folder, groups the files by the
+  NetEase album id they already carry, and shows each release with the distinct `ALBUMARTIST`
+  values found on its files. "Unify this album" / "Unify all" then writes the catalogue's
+  release-level artist into `ALBUMARTIST` of every file sharing that album id.
+
+What the repair does and does not touch:
+
+- It **replaces `ALBUMARTIST` / `TPE2`** with the catalogue's album-level artist (for example
+  `马友友`, which is what `album.artists` says for *Yo-Yo Ma Plays Ennio Morricone* — not the 16
+  tracks that list `马友友,Ennio Morricone,Roma Sinfonietta`).
+- **`ARTIST` stays exactly as it is**: those per-track performer lists are correct.
+- A missing **album name, year or disc number** is filled from the same album answer; a value the
+  file already has is never overwritten.
+- **Audio is not touched** (the audio fingerprint before and after is the same). The tag block is
+  rewritten, so each changed track is copied in full — on a slow USB stick allow minutes, and the
+  page rewrites files one at a time.
+- Nothing is guessed from folder names or file names. A file with no NetEase album id is counted
+  separately and left alone. If the catalogue has no entry, or names no album-level artist, that
+  album is left unchanged and the page says why. A second run rewrites nothing and reports the
+  files as already consistent.
+
+Because this is a change to tags the user owns, the page asks once before writing and shows, per
+album, how many files were rewritten, how many already matched, and any file that failed.
 
 ## Slow storage: USB drives / external disks / memory cards
 

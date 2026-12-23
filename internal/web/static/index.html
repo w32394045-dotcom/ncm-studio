@@ -1136,6 +1136,10 @@ dialog.dlg-wide[open]{
       <svg class="icon icon-sm" aria-hidden="true"><use href="#i-pencil"/></svg>
       <span data-i18n="nav.credit"></span>
     </button>
+    <button class="tab" role="tab" id="tab-albums" data-tab="albums" aria-selected="false">
+      <svg class="icon icon-sm" aria-hidden="true"><use href="#i-music"/></svg>
+      <span data-i18n="nav.albums"></span>
+    </button>
     <button class="tab" role="tab" id="tab-lrc" data-tab="lrc" aria-selected="false">
       <svg class="icon icon-sm" aria-hidden="true"><use href="#i-subtitles"/></svg>
       <span data-i18n="nav.lrc"></span>
@@ -1147,6 +1151,12 @@ dialog.dlg-wide[open]{
     <button class="tab" role="tab" id="tab-covers" data-tab="covers" aria-selected="false">
       <svg class="icon icon-sm" aria-hidden="true"><use href="#i-image"/></svg>
       <span data-i18n="nav.covers"></span>
+    </button>
+    <!-- Advanced tag editing is its own page as well as a button inside the
+         cover dialog: it has nothing to do with covers. -->
+    <button class="tab" role="tab" id="tab-tags" data-tab="tags" aria-selected="false">
+      <svg class="icon icon-sm" aria-hidden="true"><use href="#i-pencil"/></svg>
+      <span data-i18n="nav.tags"></span>
     </button>
     <button class="tab" role="tab" id="tab-files" data-tab="files" aria-selected="false">
       <svg class="icon icon-sm" aria-hidden="true"><use href="#i-folder"/></svg>
@@ -1423,6 +1433,55 @@ dialog.dlg-wide[open]{
           <svg class="icon icon-sm" aria-hidden="true"><use href="#i-stop"/></svg>
           <span class="lbl" data-i18n="run.stop"></span>
         </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Albums ────────────────────────────────────────────────────────── -->
+  <!-- The album id is the grouping key; the album-level artist credit is the
+       shared value that makes a player draw one card instead of several. -->
+  <section class="panel" id="panel-albums" role="tabpanel" aria-labelledby="tab-albums" hidden>
+    <div class="card">
+      <div class="card-head">
+        <h2 data-i18n="albums.title"></h2>
+        <span class="spacer"></span>
+        <span class="hint" data-i18n="albums.lead"></span>
+      </div>
+      <div class="toolbar" style="border-top:1px solid var(--border);margin-top:12px">
+        <div class="row-inline" style="flex:1 1 260px">
+          <input class="input mono" id="albumDir" spellcheck="false" autocapitalize="off"
+                 autocorrect="off" data-i18n-attr="aria-label:source.dir">
+          <button class="btn" id="albumBrowse" type="button">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#i-folder"/></svg>
+            <span data-i18n="common.browse"></span>
+          </button>
+        </div>
+        <label class="check"><input type="checkbox" id="albumRecursive"><span data-i18n="source.recursive"></span></label>
+        <button class="btn btn-primary" id="albumScanBtn" type="button">
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-search"/></svg>
+          <span data-i18n="source.scan"></span>
+        </button>
+        <!-- Repairs every album whose files disagree on ALBUMARTIST. Shown only
+             when there is one, so the button never invites a no-op. -->
+        <button class="btn" id="albumFixAll" type="button" hidden>
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg>
+          <span data-i18n="albums.fixAll"></span>
+        </button>
+      </div>
+      <p class="hint" data-i18n="albums.rule"></p>
+      <div class="listhead">
+        <span id="albumSummary"></span>
+        <span class="spacer"></span>
+        <span class="count" id="albumOrphans"></span>
+      </div>
+      <p class="hint" id="albumBusy" hidden data-i18n="albums.busy"></p>
+      <p class="hint" id="albumResult" hidden style="white-space:pre-line"></p>
+
+      <ul class="filelist" id="albumList" aria-live="polite"></ul>
+      <div class="empty" id="albumEmpty" hidden>
+        <svg class="icon icon-lg" aria-hidden="true"><use href="#i-music"/></svg>
+        <p class="empty-title" data-i18n="albums.empty"></p>
+        <p class="empty-hint" data-i18n="albums.emptyHint"></p>
       </div>
     </div>
   </section>
@@ -1744,6 +1803,49 @@ dialog.dlg-wide[open]{
       <ul class="filelist" id="coverList" aria-live="polite"></ul>
       <div class="empty" id="coverEmpty" hidden>
         <svg class="icon icon-lg" aria-hidden="true"><use href="#i-image"/></svg>
+        <p class="empty-title" data-i18n="covers.empty"></p>
+        <p class="empty-hint" data-i18n="covers.emptyHint"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Advanced tag edit ─────────────────────────────────────────────── -->
+  <!-- A page of its own: pick any writable file and open its complete list of
+       tags. It used to be reachable only from inside the cover editor, which
+       made manual tag editing look like a cover feature. -->
+  <section class="panel" id="panel-tags" role="tabpanel" aria-labelledby="tab-tags" hidden>
+    <div class="card">
+      <div class="card-head">
+        <h2 data-i18n="tags.title"></h2>
+        <span class="spacer"></span>
+        <span class="hint" data-i18n="tagedit.lead"></span>
+      </div>
+      <div class="toolbar" style="border-top:1px solid var(--border);margin-top:12px">
+        <div class="row-inline" style="flex:1 1 260px">
+          <input class="input mono" id="teDir" spellcheck="false" autocapitalize="off"
+                 autocorrect="off" data-i18n-attr="aria-label:source.dir">
+          <button class="btn" id="teBrowse" type="button">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#i-folder"/></svg>
+            <span data-i18n="common.browse"></span>
+          </button>
+        </div>
+        <label class="check"><input type="checkbox" id="teRecursive"><span data-i18n="source.recursive"></span></label>
+        <button class="btn btn-primary" id="teScanBtn" type="button">
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-search"/></svg>
+          <span data-i18n="source.scan"></span>
+        </button>
+      </div>
+      <div class="toolbar tight">
+        <svg class="icon icon-sm muted" aria-hidden="true"><use href="#i-search"/></svg>
+        <input class="input" id="teFilter" type="search" autocomplete="off" spellcheck="false"
+               style="flex:1 1 200px;min-height:36px" data-i18n-attr="placeholder:tagedit.search">
+        <span class="count" id="teCount"></span>
+      </div>
+      <p class="hint" data-i18n="tags.lead"></p>
+
+      <ul class="filelist" id="teList" aria-live="polite"></ul>
+      <div class="empty" id="teEmpty" hidden>
+        <svg class="icon icon-lg" aria-hidden="true"><use href="#i-pencil"/></svg>
         <p class="empty-title" data-i18n="covers.empty"></p>
         <p class="empty-hint" data-i18n="covers.emptyHint"></p>
       </div>
@@ -2283,7 +2385,7 @@ dialog.dlg-wide[open]{
                words: the automatic writers check a value against the catalogue,
                this one does not. -->
           <button class="btn btn-sm" id="coverTags" type="button">
-            <svg class="icon icon-sm" aria-hidden="true"><use href="#i-edit"/></svg>
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#i-pencil"/></svg>
             <span data-i18n="tags.open"></span>
           </button>
           <input type="file" id="coverFile" accept="image/jpeg,image/png,image/webp,image/gif" class="sr">
@@ -2729,9 +2831,11 @@ const PANELS = {
   convert: "panel-convert",
   lyrics: "panel-lyrics",
   credit: "panel-credit",
+  albums: "panel-albums",
   lrc: "panel-lrc",
   ai: "panel-ai",
   covers: "panel-covers",
+  tags: "panel-tags",
   info: "panel-info",
   files: "panel-files",
   settings: "panel-settings",
@@ -2787,9 +2891,17 @@ function showTab(name, opts) {
     syncDirField("infoDir", "infoRecursive");
     if (!INFO.loaded || (opts && opts.reload)) scanInfo();
   }
+  if (name === "albums") {
+    syncDirField("albumDir", "albumRecursive");
+    if (!AL.loaded || (opts && opts.reload)) scanAlbums();
+  }
   if (name === "covers") {
     syncDirField("coverDir", "coverRecursive");
     if (!C.loaded || (opts && opts.reload)) scanCovers();
+  }
+  if (name === "tags") {
+    syncDirField("teDir", "teRecursive");
+    if (!TE.loaded || (opts && opts.reload)) scanTagEdit();
   }
   window.scrollTo({ top: 0, behavior: "instant" in window ? "instant" : "auto" });
 }
@@ -7242,6 +7354,169 @@ function infoFacts(e) {
   return rows;
 }
 
+/* ── Albums page ────────────────────────────────────────────────────────── */
+// A player draws an album card per (album, album artist). This page repairs the
+// second half: every file carrying the same NetEase album id is given the
+// catalogue's album-level artist credit in ALBUMARTIST (TPE2 on MP3). A track's
+// own ARTIST list — which legitimately changes from track to track — is never
+// touched, and nothing is grouped by folder or guessed from names.
+const AL = { scan: null, loaded: false, busy: false, last: [] };
+
+async function scanAlbums() {
+  const dir = $("albumDir").value.trim() || audioRoot();
+  if (!dir) return;
+  const btn = $("albumScanBtn");
+  const label = btn.querySelector("span");
+  const prev = label.textContent;
+  btn.disabled = true;
+  label.textContent = t("source.scanning");
+  try {
+    const recursive = $("albumRecursive").checked ? "1" : "0";
+    AL.scan = await api("/api/albums?dir=" + encodeURIComponent(dir) + "&recursive=" + recursive);
+    AL.loaded = true;
+    if (audioRoot() !== dir) saveConfig({ audioDir: dir });
+    renderAlbums();
+  } catch (err) {
+    toast(t("albums.loadFailed", { msg: err.message }), "err");
+  } finally {
+    btn.disabled = false;
+    label.textContent = prev;
+  }
+}
+
+function albumLabel(g) {
+  return g.album || t("albums.unnamed");
+}
+
+function renderAlbums() {
+  const list = $("albumList");
+  list.innerHTML = "";
+  const scan = AL.scan || { albums: [], orphans: 0, unreadable: 0, total: 0 };
+  const albums = scan.albums || [];
+  let split = 0;
+  for (const g of albums) if (g.needsFix) split++;
+  $("albumSummary").textContent = t("albums.summary", { albums: albums.length, tracks: scan.total, split: split });
+  const extra = [];
+  if (scan.orphans) extra.push(t("albums.orphans", { n: scan.orphans }));
+  if (scan.unreadable) extra.push(t("albums.unreadable", { n: scan.unreadable }));
+  $("albumOrphans").textContent = extra.join(" · ");
+  $("albumEmpty").hidden = albums.length > 0;
+  const fixAll = $("albumFixAll");
+  fixAll.hidden = split === 0;
+  fixAll.disabled = AL.busy;
+  $("albumBusy").hidden = !AL.busy;
+  const note = $("albumResult");
+  note.hidden = !(AL.last && AL.last.length);
+  note.textContent = (AL.last || []).join("\n");
+  for (const g of albums) list.appendChild(buildAlbumRow(g));
+}
+
+function buildAlbumRow(g) {
+  const li = document.createElement("li");
+  li.className = "item";
+  li.dataset.albumId = String(g.albumId);
+
+  const icon = document.createElement("span");
+  icon.className = "item-icon";
+  icon.innerHTML = '<svg class="icon icon-sm" aria-hidden="true"><use href="#i-music"/></svg>';
+
+  const main = document.createElement("div");
+  main.className = "item-main";
+
+  const nm = document.createElement("div");
+  nm.className = "item-name";
+  nm.textContent = albumLabel(g);
+  nm.title = (g.album || "") + " · " + g.albumId;
+
+  const meta = document.createElement("div");
+  meta.className = "item-sub";
+  meta.textContent = t("albums.albumId", { id: g.albumId }) + " · " + t("albums.tracks", { n: g.tracks });
+
+  const vars = document.createElement("div");
+  vars.className = "item-sub";
+  if (g.needsFix) {
+    const head = document.createElement("span");
+    head.textContent = t("albums.variants", { n: g.albumArtists.length });
+    vars.appendChild(head);
+    for (const v of g.albumArtists) {
+      const chip = document.createElement("span");
+      chip.className = "chip chip-warn";
+      chip.textContent = (v.value || t("albums.emptyArtist")) + " × " + v.count;
+      vars.appendChild(chip);
+    }
+  } else {
+    const chip = document.createElement("span");
+    chip.className = "chip chip-ok";
+    chip.textContent = t("albums.uniform") + " · " + ((g.albumArtists[0] && g.albumArtists[0].value) || "");
+    vars.appendChild(chip);
+  }
+  main.append(nm, meta, vars);
+
+  const tail = document.createElement("div");
+  tail.className = "item-tail";
+  if (g.needsFix) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-sm";
+    btn.disabled = AL.busy;
+    btn.textContent = t("albums.fix");
+    btn.addEventListener("click", () => unifyAlbums([g.albumId], [g]));
+    tail.appendChild(btn);
+  }
+  li.append(icon, main, tail);
+  return li;
+}
+
+async function unifyAlbums(ids, groups) {
+  if (AL.busy || !groups.length) return;
+  const files = groups.reduce((n, g) => n + (g.tracks || 0), 0);
+  const ok = await askConfirm({
+    title: t("albums.confirmTitle"),
+    body: groups.length === 1 && ids.length === 1
+      ? t("albums.confirmOne", { album: albumLabel(groups[0]), n: files })
+      : t("albums.confirmAll", { albums: groups.length, n: files }),
+  });
+  if (!ok) return;
+
+  AL.busy = true;
+  renderAlbums();
+  try {
+    const dir = $("albumDir").value.trim() || audioRoot();
+    const out = await post("/api/albums/unify", {
+      dir: dir,
+      recursive: $("albumRecursive").checked,
+      albumIds: ids,
+    });
+    const lines = [];
+    let bad = out.failed || 0;
+    for (const r of out.results || []) {
+      const name = r.album || t("albums.unnamed");
+      if (r.error) {
+        bad++;
+        lines.push(t("albums.resultError", { album: name, msg: r.error }));
+      } else {
+        lines.push(t("albums.resultOne", { album: name, artist: r.artist, changed: r.changed, same: r.already, failed: r.failed }));
+      }
+      for (const e of r.errors || []) lines.push("  " + e);
+    }
+    AL.last = lines;
+    AL.busy = false;
+    if (!out.results || !out.results.length) {
+      toast(t("albums.nothing"), "ok");
+    } else {
+      // An album the catalogue could not answer for is not a success, even
+      // when other files were rewritten.
+      toast(t("albums.done", { changed: out.changed, same: out.already, failed: out.failed }), bad ? "err" : "ok");
+    }
+    await scanAlbums();
+  } catch (err) {
+    toast(t("albums.fixFailed", { msg: err.message }), "err");
+  } finally {
+    AL.busy = false;
+    renderAlbums();
+  }
+}
+
 /* ── Covers page ────────────────────────────────────────────────────────── */
 const C = { items: [], loaded: false, q: "", rows: new Map(), selected: new Set(), batch: false };
 
@@ -8271,6 +8546,9 @@ async function saveTagEditor() {
     coverBumps.set(tagEd.path, (coverBumps.get(tagEd.path) || 0) + 1);
     refreshCoverRow(tagEd.path);
     renderCovers();
+    // The page's row shows the title/album the file carries, so the list on
+    // the advanced-edit tab is re-read after a save as well.
+    if (TE.loaded) scanTagEdit();
   } catch (err) {
     toast(t("tags.saveFailed", { msg: err.message }), "err");
   } finally {
@@ -8316,6 +8594,88 @@ $("tagsAdd").addEventListener("click", () => {
   paintTagRows();
 });
 $("tagsSave").addEventListener("click", saveTagEditor);
+
+/* ── Advanced edit page ─────────────────────────────────────────────────── */
+// Advanced editing used to be reachable only from inside the cover dialog. It
+// has nothing to do with covers, so it has its own tab: scan a folder, pick
+// any writable file, and the same all-tags dialog opens.
+const TE = { items: [], loaded: false, q: "" };
+
+function teMatches(e, q) {
+  const hay = [e.name, e.title, e.album, (e.artists || []).join(" ")].join(" ").toLowerCase();
+  return hay.includes(q);
+}
+
+async function scanTagEdit() {
+  const dir = $("teDir").value.trim() || audioRoot();
+  if (!dir) return;
+  const btn = $("teScanBtn");
+  const label = btn.querySelector("span");
+  const prev = label.textContent;
+  btn.disabled = true;
+  label.textContent = t("source.scanning");
+  try {
+    const recursive = $("teRecursive").checked ? "1" : "0";
+    TE.items = await api("/api/audio?dir=" + encodeURIComponent(dir) + "&recursive=" + recursive);
+    TE.loaded = true;
+    if (audioRoot() !== dir) saveConfig({ audioDir: dir });
+    renderTagEdit();
+  } catch (err) {
+    toast(t("source.scanFailed", { msg: err.message }), "err");
+  } finally {
+    btn.disabled = false;
+    label.textContent = prev;
+  }
+}
+
+function renderTagEdit() {
+  const list = $("teList");
+  const q = TE.q.trim().toLowerCase();
+  const items = q ? TE.items.filter((e) => teMatches(e, q)) : TE.items;
+  list.innerHTML = "";
+  $("teEmpty").hidden = items.length > 0;
+  $("teCount").textContent = t("covers.count", { n: items.length });
+  for (const e of items) {
+    const li = document.createElement("li");
+    li.className = "item";
+    li.dataset.path = e.path;
+
+    const icon = document.createElement("span");
+    icon.className = "item-icon";
+    icon.innerHTML = '<svg class="icon icon-sm" aria-hidden="true"><use href="#i-pencil"/></svg>';
+
+    const main = document.createElement("div");
+    main.className = "item-main";
+    const nm = document.createElement("div");
+    nm.className = "item-name";
+    nm.textContent = e.title || e.name;
+    nm.title = e.path;
+    const sub = document.createElement("div");
+    sub.className = "item-sub";
+    const facts = document.createElement("span");
+    facts.textContent = audioFacts(e);
+    sub.appendChild(facts);
+    main.append(nm, sub);
+
+    const tail = document.createElement("div");
+    tail.className = "item-tail";
+    if (e.writable) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-sm";
+      btn.textContent = t("tags.open");
+      btn.addEventListener("click", () => openTagEditor(e.path));
+      tail.appendChild(btn);
+    } else {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      chip.textContent = t("lyrics.readOnly");
+      tail.appendChild(chip);
+    }
+    li.append(icon, main, tail);
+    list.appendChild(li);
+  }
+}
 
 $("coverBatchUpload").addEventListener("click", () => $("coverBatchFile").click());
 $("coverBatchFile").addEventListener("change", () => {
@@ -8672,6 +9032,48 @@ $("infoRecursive").addEventListener("change", () => saveUI({ infoRecursive: $("i
 $("infoFilter").addEventListener("input", () => {
   INFO.q = $("infoFilter").value;
   renderInfo();
+});
+
+/* ── Albums page wiring ─────────────────────────────────────────────────── */
+$("albumScanBtn").addEventListener("click", scanAlbums);
+$("albumDir").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); scanAlbums(); }
+});
+$("albumDir").addEventListener("change", () => saveConfig({ audioDir: $("albumDir").value.trim() }));
+$("albumBrowse").addEventListener("click", async () => {
+  const p = await chooseDir($("albumDir").value.trim() || audioRoot());
+  if (!p) return;
+  rememberDir(p);
+  $("albumDir").value = p;
+  saveConfig({ audioDir: p });
+  renderDirCards();
+  scanAlbums();
+});
+$("albumRecursive").addEventListener("change", () => saveUI({ albumRecursive: $("albumRecursive").checked }));
+$("albumFixAll").addEventListener("click", () => {
+  const groups = ((AL.scan && AL.scan.albums) || []).filter((g) => g.needsFix);
+  if (groups.length) unifyAlbums([], groups);
+});
+
+/* ── Advanced edit page wiring ──────────────────────────────────────────── */
+$("teScanBtn").addEventListener("click", scanTagEdit);
+$("teDir").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); scanTagEdit(); }
+});
+$("teDir").addEventListener("change", () => saveConfig({ audioDir: $("teDir").value.trim() }));
+$("teBrowse").addEventListener("click", async () => {
+  const p = await chooseDir($("teDir").value.trim() || audioRoot());
+  if (!p) return;
+  rememberDir(p);
+  $("teDir").value = p;
+  saveConfig({ audioDir: p });
+  renderDirCards();
+  scanTagEdit();
+});
+$("teRecursive").addEventListener("change", () => saveUI({ teRecursive: $("teRecursive").checked }));
+$("teFilter").addEventListener("input", () => {
+  TE.q = $("teFilter").value;
+  renderTagEdit();
 });
 
 /* ── Event stream ───────────────────────────────────────────────────────── */

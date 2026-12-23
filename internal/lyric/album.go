@@ -56,6 +56,13 @@ type AlbumTrack struct {
 type Album struct {
 	ID   int64
 	Name string
+	// Artists is the credit the catalogue puts on the release itself — the
+	// names on the album's cover, not the performers listed on each track.
+	// They are read from album.artists (falling back to the single album.artist)
+	// and are what ALBUMARTIST / TPE2 must say: players group an album by it,
+	// and a track's own ARTIST list differs from track to track on soundtracks
+	// and collections. Without this one album shows up as several cards.
+	Artists []string
 	// Year is the release year taken from the catalogue's publish time, or 0
 	// when that time is absent or names no plausible year.
 	Year int
@@ -68,6 +75,15 @@ type Album struct {
 	// Tracks maps a song id to its position on the album. The album call
 	// answers for every track at once, so one request covers a whole folder.
 	Tracks map[int64]AlbumTrack
+}
+
+// ArtistText renders the album-level credit as the single string the tag's
+// album-artist field holds, in the catalogue's own order.
+func (a *Album) ArtistText() string {
+	if a == nil {
+		return ""
+	}
+	return strings.Join(a.Artists, ", ")
 }
 
 // releaseYear turns a catalogue publish time into a release year, or 0.
@@ -129,6 +145,41 @@ type albumInfo struct {
 	PublishTime int64       `json:"publishTime"`
 	SubType     string      `json:"subType"`
 	Songs       []albumSong `json:"songs"`
+	// Artists is the release-level credit (an array on both endpoint
+	// spellings); Artist is the single-artist summary some answers carry
+	// instead. Both are read, the array first.
+	Artists []albumArtist `json:"artists"`
+	Artist  *albumArtist  `json:"artist"`
+}
+
+// albumArtist is one artist object, in as much of it as an album-level credit
+// needs: the name.
+type albumArtist struct {
+	Name string `json:"name"`
+}
+
+// albumArtistNames reads the release-level artist names in the order the
+// catalogue gives them, skipping empty entries and exact repeats. The array is
+// authoritative; the single summary object is the fallback for answers that
+// carry no array at all.
+func albumArtistNames(info *albumInfo) []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	for _, a := range info.Artists {
+		add(a.Name)
+	}
+	if len(out) == 0 && info.Artist != nil {
+		add(info.Artist.Name)
+	}
+	return out
 }
 
 // albumResponse is the album call's wire shape. The album is a pointer because
@@ -275,6 +326,7 @@ func (c *Client) albumFrom(ctx context.Context, endpoint string, albumID int64) 
 	out := &Album{
 		ID:      info.ID,
 		Name:    strings.TrimSpace(info.Name),
+		Artists: albumArtistNames(info),
 		Year:    releaseYear(info.PublishTime),
 		Label:   strings.TrimSpace(info.Company),
 		SubType: strings.TrimSpace(info.SubType),

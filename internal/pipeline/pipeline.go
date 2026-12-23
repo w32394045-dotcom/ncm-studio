@@ -446,6 +446,16 @@ func fillReleaseTags(ctx context.Context, client *lyric.Client, tags *tag.Tags) 
 	if strings.TrimSpace(tags.Label) == "" {
 		tags.Label = album.Label
 	}
+	// ALBUMARTIST is the release's credit, not this track's. Players group an
+	// album by it, so it has to be one string for every track of the release:
+	// the catalogue's album.artists. The per-track artist list (which changes
+	// between the soloist, the composer and the orchestra on a soundtrack) is
+	// left in ARTIST, where it belongs. The writer's old fallback — the first
+	// track artist — only agrees by accident and splits an album whose first
+	// credited name differs from track to track.
+	if strings.TrimSpace(tags.AlbumArtist) == "" && len(album.Artists) > 0 {
+		tags.AlbumArtist = album.ArtistText()
+	}
 	// The track list answers for every song on the album at once, so the
 	// position is looked up by this file's own song id. A file whose id is not
 	// on the album — a compilation entry, say — keeps whatever it had.

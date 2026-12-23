@@ -235,6 +235,11 @@ func (s *Server) Handler() http.Handler {
 	// the catalogue, because a person typed it.
 	mux.HandleFunc("GET /api/tags", s.handleTagEntries)
 	mux.HandleFunc("POST /api/tags", s.handleTagSet)
+	// Album-level repair: group files by the album id they carry and put the
+	// release's own artist credit into ALBUMARTIST on every track, so players
+	// stop splitting one album into several cards.
+	mux.HandleFunc("GET /api/albums", s.handleAlbums)
+	mux.HandleFunc("POST /api/albums/unify", s.handleAlbumUnify)
 
 	return logRequests(sameOrigin(mux))
 }

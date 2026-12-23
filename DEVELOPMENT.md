@@ -246,6 +246,23 @@ node tools/check-static.cjs
   vendor 和 PICTURE/PADDING，MP3 保留非文本帧（APIC/USLT），键里带 `=`/NUL 或空值的行被跳过
   （空值就是删除）。它**不**走 `applyCredit` 的任何"只填空"规则，也不核对目录——这是它的用途，
   所以页面保存前必须 `askConfirm` 说明"没列出来的标签会被删掉"。
+  页面入口有两处、同一个 `openTagEditor(path)`：独立的「高级编辑」标签页（`tab-tags` →
+  `panel-tags`，`TE` 状态，列表来自 `/api/audio`，`writable` 为假的行不给按钮）和封面
+  编辑器里的按钮。它是标签功能，不该只挂在封面下面。
+- **专辑艺人（ALBUMARTIST / TPE2）是专辑级的，不是每首歌的 ARTIST。** 播放器按
+  `(ALBUM, ALBUMARTIST)` 归并专辑卡；原声带里 `ARTIST` 每首不同（`马友友,Ennio Morricone`
+  / `马友友,Ennio Morricone,Roma Sinfonietta` / 换顺序的第三种），把 `ARTIST` 列表写进
+  `ALBUMARTIST` 就是"专辑号一样却被拆成三张卡"的根因。`lyric.Album.Artists` 从
+  `album.artists` 读（旧接口/缺数组时才退回 `album.artist`），`ArtistText()` 按目录顺序
+  用 `", "` 连接；`pipeline.fillReleaseTags` 只在 `tags.AlbumArtist` 为空时写它，绝不从
+  `album.Tracks` 或每首的 `ar` 推。**修复入口是 `tag.SetAlbumCredit`，不要用
+  `SetCredit`/`applyCredit`**：后者是只填空，遇到不一致的旧值不会替换，而这里要做的正是
+  替换。`SetAlbumCredit` 的规则：`ALBUMARTIST`/`TPE2` 永远替换成目录的专辑级艺人（并删掉
+  重复行）；`ALBUM`、`DATE`/`TYER`、`DISCNUMBER`/`TPOS` 只在文件没有可读值时补，已有的
+  拼写不覆盖；`ARTIST` 和其它所有字段、音频一律不动。它借 `Entries`/`SetEntries` 重写标签
+  块，所以不会碰封面和非文本帧。`AudioInfo.AlbumArtist` 是 `Inspect` 读回的当前值，
+  `/api/albums` 只按 `AudioInfo.AlbumID` 分组并统计 `ALBUMARTIST` 的不同取值；没有专辑
+  号的算 orphan、不改，目录查不到或 `album.artists` 为空时整张不动并给出原因。
 - **年份/音轨号/碟号/公司是 `tag.Credit` 的另一半，只填不清。** `Credit` 和 `AudioInfo`
   都有 `Year`/`Track`/`Disc`/`Label`（还有 `Credit.AlbumID`），写进 FLAC 的 `DATE`/
   `TRACKNUMBER`/`DISCNUMBER`/`LABEL` 和 ID3v2.3 的 `TYER`/`TRCK`/`TPOS`/`TPUB`。读回来
@@ -405,4 +422,3 @@ bash packaging/release-notes.sh 1.0.1 abc1234      # 发布说明
   而且只在交互式控制台里开：服务管理器、管道、CI 里凭空多一个标签页没人要。
   `packaging/windows/start-ncm-studio.bat` 因此不再自己开浏览器，只负责把 exe 拉起来
   并在出错时 `pause`。
-
