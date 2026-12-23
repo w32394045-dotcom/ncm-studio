@@ -1158,6 +1158,12 @@ dialog.dlg-wide[open]{
       <svg class="icon icon-sm" aria-hidden="true"><use href="#i-pencil"/></svg>
       <span data-i18n="nav.tags"></span>
     </button>
+    <!-- The app-local IP pool: subscription nodes in embedded sing-box, used
+         only by this program's own NetEase requests. -->
+    <button class="tab" role="tab" id="tab-ip" data-tab="ip" aria-selected="false">
+      <svg class="icon icon-sm" aria-hidden="true"><use href="#i-cloud-down"/></svg>
+      <span data-i18n="nav.ip"></span>
+    </button>
     <button class="tab" role="tab" id="tab-files" data-tab="files" aria-selected="false">
       <svg class="icon icon-sm" aria-hidden="true"><use href="#i-folder"/></svg>
       <span data-i18n="nav.files"></span>
@@ -1849,6 +1855,67 @@ dialog.dlg-wide[open]{
         <p class="empty-title" data-i18n="covers.empty"></p>
         <p class="empty-hint" data-i18n="covers.emptyHint"></p>
       </div>
+    </div>
+  </section>
+
+  <!-- ── IP pool (anti rate limit) ────────────────────────────────────── -->
+  <!-- Everything here is inside the software: sing-box is a library in this
+       process and only this program's NetEase requests are dialled through
+       it. No system proxy, no TUN, nothing outside ncm-studio changes. -->
+  <section class="panel" id="panel-ippool" role="tabpanel" aria-labelledby="tab-ip" hidden>
+    <div class="card">
+      <div class="card-head">
+        <h2 data-i18n="ip.title"></h2>
+        <span class="spacer"></span>
+        <span class="hint" data-i18n="ip.lead"></span>
+      </div>
+      <div class="toolbar" style="border-top:1px solid var(--border);margin-top:12px">
+        <div class="row-inline" style="flex:1 1 320px">
+          <input class="input mono" id="ipSubUrl" type="password" spellcheck="false" autocapitalize="off"
+                 autocorrect="off" autocomplete="off" data-i18n-attr="placeholder:ip.subPlaceholder">
+        </div>
+        <button class="btn btn-primary" id="ipImport" type="button" data-i18n="ip.import"></button>
+        <button class="btn" id="ipRefetch" type="button" data-i18n="ip.refetch"></button>
+        <button class="btn" id="ipTest" type="button" data-i18n="ip.test"></button>
+      </div>
+      <div class="toolbar tight">
+        <label class="check"><input type="checkbox" id="ipEnabled"><span data-i18n="ip.enabled"></span></label>
+        <label class="check"><input type="checkbox" id="ipAutoRefetch"><span data-i18n="ip.autoRefetch"></span></label>
+        <label class="check"><span data-i18n="ip.maxRefetch"></span>
+          <select id="ipMaxRefetch" class="input" style="min-height:30px;width:auto;padding:2px 8px">
+            <option value="3">3</option>
+            <option value="5">5</option>
+            <option value="10">10</option>
+            <option value="0" data-i18n="ip.unlimited"></option>
+          </select>
+        </label>
+        <span class="spacer"></span>
+        <button class="btn btn-sm btn-quiet" id="ipClear" type="button" data-i18n="ip.clear"></button>
+      </div>
+      <p class="hint" data-i18n="ip.rule"></p>
+      <p class="hint" id="ipStatus"></p>
+      <p class="hint" id="ipBusy" hidden></p>
+      <div class="listhead">
+        <span id="ipSummary"></span>
+        <span class="spacer"></span>
+        <span class="count" id="ipMeta"></span>
+      </div>
+      <ul class="filelist" id="ipNodes" aria-live="polite"></ul>
+      <div class="empty" id="ipEmpty" hidden>
+        <svg class="icon icon-lg" aria-hidden="true"><use href="#i-cloud-down"/></svg>
+        <p class="empty-title" data-i18n="ip.empty"></p>
+        <p class="empty-hint" data-i18n="ip.emptyHint"></p>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="card-head">
+        <h2 data-i18n="ip.historyTitle"></h2>
+        <span class="spacer"></span>
+        <span class="hint" data-i18n="ip.historyHint"></span>
+      </div>
+      <ul class="filelist" id="ipHistory" style="border-top:1px solid var(--border);margin-top:8px"></ul>
+      <p class="hint" id="ipHistoryEmpty" data-i18n="ip.historyEmpty" hidden></p>
     </div>
   </section>
 
@@ -2836,6 +2903,7 @@ const PANELS = {
   ai: "panel-ai",
   covers: "panel-covers",
   tags: "panel-tags",
+  ip: "panel-ippool",
   info: "panel-info",
   files: "panel-files",
   settings: "panel-settings",
@@ -2903,6 +2971,7 @@ function showTab(name, opts) {
     syncDirField("teDir", "teRecursive");
     if (!TE.loaded || (opts && opts.reload)) scanTagEdit();
   }
+  if (name === "ip") loadIPState();
   window.scrollTo({ top: 0, behavior: "instant" in window ? "instant" : "auto" });
 }
 
@@ -9075,6 +9144,231 @@ $("teFilter").addEventListener("input", () => {
   TE.q = $("teFilter").value;
   renderTagEdit();
 });
+
+/* ── IP pool page ───────────────────────────────────────────────────────── */
+const IPP = { state: null, loaded: false, busy: false, busyText: "" };
+
+function ipTime(v) {
+  if (!v) return "";
+  const d = new Date(v);
+  if (isNaN(d.getTime()) || d.getFullYear() < 2000) return "";
+  return d.toLocaleString();
+}
+
+function ipLeft(v) {
+  if (!v) return 0;
+  const ms = new Date(v).getTime() - Date.now();
+  return ms > 0 ? Math.ceil(ms / 1000) : 0;
+}
+
+function ipCountdown(v) {
+  const s = ipLeft(v);
+  if (s <= 0) return "";
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+
+async function loadIPState() {
+  try {
+    IPP.state = await api("/api/ip/state");
+    IPP.loaded = true;
+    renderIPState();
+  } catch (err) {
+    toast(t("ip.loadFailed", { msg: err.message }), "err");
+  }
+}
+
+function ipChip(text, cls) {
+  const chip = document.createElement("span");
+  chip.className = "chip" + (cls ? " " + cls : "");
+  chip.textContent = text;
+  return chip;
+}
+
+function renderIPState() {
+  const st = IPP.state;
+  if (!st) return;
+  const nodes = st.nodes || [];
+  const hist = st.history || [];
+  const alive = nodes.filter((n) => n.status === "alive").length;
+
+  $("ipEnabled").checked = !!st.enabled;
+  $("ipAutoRefetch").checked = !!st.autoRefetch;
+  $("ipMaxRefetch").value = String(st.maxRefetch || 0);
+  $("ipMaxRefetch").disabled = !st.autoRefetch || IPP.busy;
+  $("ipEnabled").disabled = IPP.busy || !st.hasSubscription;
+  $("ipAutoRefetch").disabled = IPP.busy || !st.hasSubscription;
+  $("ipImport").disabled = IPP.busy;
+  $("ipRefetch").disabled = IPP.busy || !st.hasSubscription;
+  $("ipTest").disabled = IPP.busy || nodes.length === 0;
+  $("ipClear").disabled = IPP.busy || !st.hasSubscription;
+  $("ipSubUrl").disabled = IPP.busy;
+  $("ipSubUrl").placeholder = st.hasSubscription
+    ? t("ip.subSaved", { host: st.subscriptionHost || "" })
+    : t("ip.subPlaceholder");
+
+  const cur = nodes.find((n) => n.id === st.current && n.status === "alive");
+  let line;
+  if (!nodes.length) line = t("ip.statusEmpty");
+  else if (!st.enabled) line = t("ip.statusOff", { alive: alive, total: nodes.length });
+  else if (cur) line = t("ip.statusOn", { name: cur.name, ip: cur.egressIp || "—", alive: alive, total: nodes.length });
+  else line = t("ip.statusNoNode", { alive: alive, total: nodes.length });
+  const extra = [];
+  if (st.refetched > 0) extra.push(t("ip.refetched", { n: st.refetched }));
+  if (st.stalled) extra.push(t("ip.stalled"));
+  if (st.exhausted && !st.stalled) extra.push(t("ip.exhausted"));
+  if (st.lastError) extra.push(st.lastError);
+  $("ipStatus").textContent = line + (extra.length ? " · " + extra.join(" · ") : "");
+
+  $("ipBusy").hidden = !IPP.busy;
+  $("ipBusy").textContent = IPP.busy ? IPP.busyText : "";
+  $("ipSummary").textContent = t("ip.summary", { alive: alive, total: nodes.length });
+  $("ipMeta").textContent = st.updatedAt ? t("ip.updated", { when: ipTime(st.updatedAt) }) : "";
+  $("ipEmpty").hidden = nodes.length > 0;
+
+  const list = $("ipNodes");
+  list.innerHTML = "";
+  for (const n of nodes) list.appendChild(buildIPNodeRow(n, st));
+
+  const hlist = $("ipHistory");
+  hlist.innerHTML = "";
+  $("ipHistoryEmpty").hidden = hist.length > 0;
+  hlist.hidden = hist.length === 0;
+  for (const h of hist) hlist.appendChild(buildIPHistoryRow(h));
+}
+
+function buildIPNodeRow(n, st) {
+  const li = document.createElement("li");
+  li.className = "item";
+  const icon = document.createElement("span");
+  icon.className = "item-icon";
+  icon.innerHTML = '<svg class="icon icon-sm" aria-hidden="true"><use href="#i-cloud-down"/></svg>';
+  const main = document.createElement("div");
+  main.className = "item-main";
+  const nm = document.createElement("div");
+  nm.className = "item-name";
+  nm.textContent = n.name || n.id;
+  nm.title = n.server + ":" + n.port;
+  const line2 = document.createElement("div");
+  line2.className = "item-sub";
+  line2.textContent = n.type + " · " + n.server + ":" + n.port;
+  const chips = document.createElement("div");
+  chips.className = "item-sub";
+  const left = ipLeft(n.cooldownUntil);
+  let statusText, statusCls;
+  if (left > 0) { statusText = t("ip.chipCooling", { left: ipCountdown(n.cooldownUntil) }); statusCls = "chip-warn"; }
+  else if (n.status === "alive") { statusText = n.id === st.current ? t("ip.chipCurrent") : t("ip.chipAlive"); statusCls = "chip-ok"; }
+  else if (n.status === "dead") { statusText = t("ip.chipDead"); statusCls = "chip-err"; }
+  else { statusText = t("ip.chipUntested"); statusCls = ""; }
+  chips.appendChild(ipChip(statusText, statusCls));
+  if (n.status === "alive") chips.appendChild(ipChip(t("ip.latency", { ms: n.latencyMs }), ""));
+  chips.appendChild(ipChip(t("ip.egressChip", { ip: n.egressIp || "—" }), ""));
+  if (n.used) chips.appendChild(ipChip(t("ip.nodeUsed", { n: n.used }), ""));
+  if (n.limited) chips.appendChild(ipChip(t("ip.nodeLimited", { n: n.limited }), "chip-warn"));
+  main.append(nm, line2, chips);
+  if (n.lastError) {
+    const err = document.createElement("div");
+    err.className = "item-sub";
+    err.textContent = n.lastError;
+    main.appendChild(err);
+  }
+  li.append(icon, main);
+  return li;
+}
+
+function buildIPHistoryRow(h) {
+  const li = document.createElement("li");
+  li.className = "item";
+  const icon = document.createElement("span");
+  icon.className = "item-icon";
+  icon.innerHTML = '<svg class="icon icon-sm" aria-hidden="true"><use href="#i-history"/></svg>';
+  const main = document.createElement("div");
+  main.className = "item-main";
+  const nm = document.createElement("div");
+  nm.className = "item-name mono";
+  nm.textContent = h.ip;
+  const sub = document.createElement("div");
+  sub.className = "item-sub";
+  sub.textContent = t("ip.historyUses", { n: h.uses || 0 }) + " · " + t("ip.historyLimited", { n: h.limitCount || 0 });
+  main.append(nm, sub);
+  const tail = document.createElement("div");
+  tail.className = "item-tail";
+  const left = ipLeft(h.limitedUntil);
+  if (h.cooling && left > 0) tail.appendChild(ipChip(t("ip.chipCooling", { left: ipCountdown(h.limitedUntil) }), "chip-warn"));
+  else if (h.limitCount > 0) tail.appendChild(ipChip(t("ip.chipWasLimited"), ""));
+  else if (h.uses > 0) tail.appendChild(ipChip(t("ip.chipIpOk"), "chip-ok"));
+  li.append(icon, main, tail);
+  return li;
+}
+
+async function ipAction(path, body, busyKey, quiet) {
+  if (IPP.busy) return;
+  IPP.busy = true;
+  IPP.busyText = t(busyKey);
+  renderIPState();
+  try {
+    const out = await post(path, body || {});
+    IPP.state = out.state || out;
+    if (out.test) {
+      toast(t("ip.tested", { alive: out.test.alive, dead: out.test.dead }), out.test.alive ? "ok" : "err");
+    } else if (out.import) {
+      const im = out.import;
+      if (path === "/api/ip/refetch") toast(t("ip.refetchedNew", { n: im.added, total: im.total }), im.added ? "ok" : "warn");
+      else toast(t("ip.imported", { total: im.total, added: im.added, skipped: im.skipped || 0 }), "ok");
+    } else if (!quiet) {
+      toast(t("ip.saved"), "ok");
+    }
+  } catch (err) {
+    toast(t("ip.failed", { msg: err.message }), "err");
+    try { IPP.state = await api("/api/ip/state"); } catch (_) { /* keep the old view */ }
+  } finally {
+    IPP.busy = false;
+    IPP.busyText = "";
+    renderIPState();
+  }
+}
+
+function ipSettingsBody() {
+  return {
+    enabled: $("ipEnabled").checked,
+    autoRefetch: $("ipAutoRefetch").checked,
+    maxRefetch: Number($("ipMaxRefetch").value),
+  };
+}
+
+$("ipImport").addEventListener("click", async () => {
+  const url = $("ipSubUrl").value.trim();
+  const has = IPP.state && IPP.state.hasSubscription;
+  if (!url && !has) { toast(t("ip.needUrl"), "err"); return; }
+  const ok = await askConfirm({
+    title: t("ip.importTitle"),
+    body: t("ip.importConfirm"),
+  });
+  if (!ok) return;
+  $("ipSubUrl").value = "";
+  await ipAction("/api/ip/import", { url: url }, "ip.busyImport");
+});
+$("ipRefetch").addEventListener("click", () => ipAction("/api/ip/refetch", {}, "ip.busyRefetch"));
+$("ipTest").addEventListener("click", () => ipAction("/api/ip/test", {}, "ip.busyTest"));
+$("ipEnabled").addEventListener("change", () => ipAction("/api/ip/settings", ipSettingsBody(), "ip.busySettings", true));
+$("ipAutoRefetch").addEventListener("change", () => ipAction("/api/ip/settings", ipSettingsBody(), "ip.busySettings", true));
+$("ipMaxRefetch").addEventListener("change", () => ipAction("/api/ip/settings", ipSettingsBody(), "ip.busySettings", true));
+$("ipClear").addEventListener("click", async () => {
+  const ok = await askConfirm({
+    title: t("ip.clearTitle"),
+    body: t("ip.clearConfirm"),
+    danger: true,
+    confirmText: t("ip.clear"),
+  });
+  if (ok) await ipAction("/api/ip/clear", {}, "ip.busyClear");
+});
+// A cooldown chip counts down once a second; the page only re-renders while
+// there is a countdown on screen, so a steady pool does no DOM work.
+setInterval(() => {
+  if (S.tab !== "ip" || !IPP.state || IPP.busy) return;
+  const cooling = (IPP.state.nodes || []).some((n) => ipLeft(n.cooldownUntil) > 0)
+    || (IPP.state.history || []).some((h) => h.cooling && ipLeft(h.limitedUntil) > 0);
+  if (cooling) renderIPState();
+}, 1000);
 
 /* ── Event stream ───────────────────────────────────────────────────────── */
 function setConn(state) {

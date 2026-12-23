@@ -135,7 +135,7 @@ func (s *Server) handleCoverFill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, mime, err := cover.FetchOfficial(r.Context(), nil, musicID)
+	data, mime, err := cover.FetchOfficial(r.Context(), s.ipPoolHTTPClient(), musicID)
 	if err != nil {
 		writeJSON(w, http.StatusOK, coverFillResult{
 			Path:    path,

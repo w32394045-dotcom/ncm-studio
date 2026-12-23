@@ -315,7 +315,7 @@ func (s *Server) writeCatalogueCover(ctx context.Context, path string, used map[
 	}
 	used[musicID] = fingerprint
 
-	data, mime, err := cover.FetchOfficial(ctx, nil, musicID)
+	data, mime, err := cover.FetchOfficial(ctx, s.ipPoolHTTPClient(), musicID)
 	if err != nil {
 		return err
 	}

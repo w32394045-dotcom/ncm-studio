@@ -263,6 +263,27 @@ node tools/check-static.cjs
   块，所以不会碰封面和非文本帧。`AudioInfo.AlbumArtist` 是 `Inspect` 读回的当前值，
   `/api/albums` 只按 `AudioInfo.AlbumID` 分组并统计 `ALBUMARTIST` 的不同取值；没有专辑
   号的算 orphan、不改，目录查不到或 `album.artists` 为空时整张不动并给出原因。
+- **「IP 池」（`internal/ippool`）是嵌进主程序的 sing-box，不是系统代理。** `main.go` 把
+  `ippool.New(<workspace>/ippool.json)` 建在 `lyricCaches` 旁边；`lyricCaches.forWorkspace`
+  给每个 client 装上同一个 `ipPool.Transport()`（稳定的 `*Rotator`），封面下载三处
+  （`cover.go` / `coverfill.go` / `tags.go`）的 `cover.FetchOfficial(ctx, nil, id)` 改成
+  `s.ipPoolHTTPClient()`。**不要加监听端口/系统代理/TUN**：`Manager.rebuildLocked` 用
+  `box.New` + `include.Context` 起一个只有 outbounds + selector 的实例，HTTP 请求的
+  `DialContext` 直接调 outbound 的 `DialContext`；`with_quic` tag（CI 的 build 命令已加）才
+  注册 hysteria2/tuic，本地不带 tag 编译能过但这两类节点会在建 box 时失败。
+  `poolOn()` 为真时**绝不直连**；`Rotator.roundTrip` 在发请求前删 `Cookie`（池模式不带
+  `MUSIC_U`），读响应体判 `code` 405/406 或 HTTP 429（读完必须把 `Body` 换回新 reader，
+  否则调用方读到空体）。限流 → `markLimited`（该出口 IP 与共享它的节点都设
+  `CooldownUntil=now+5m`）→ 同一请求用下一个 alive、未冷却、没在本请求里试过的节点重试；
+  全用完返回最后一次 405 原样给调用方（`lyric.Client` 自己的搜索冷却仍会生效）。
+  **按实测出口 IP 记账**（`State.History`），节点名不参与；节点存活 = 经**自己的 outbound**
+  真发一次网易云 HTTPS + 经同节点问 IP 回显，并发 6 个（`probe.go`），不经过 selector。
+  **重拉订阅**只在 `AutoRefetch` 勾上时由 `recover()` 触发：`MaxRefetch` >0 是每轮耗尽的上限
+  （`refetchCount` 在 `acquire` 真正选到下一个可用节点时才清零，**`importLocked` 里绝不能
+  重置它**，否则上限失效会无限拉）；`0` 为无限，但连续 3 次拉完没有任何新出口 IP 就置
+  `stallUntil=now+1m` 并停手（固定订阅）。一次重拉**用新列表替换节点集**（同 ID 保留测量
+  状态）；`Import` 换 URL 时清空节点与历史。状态文件含订阅 URL 与节点 outbound（凭据），
+  权限 0600，`Snapshot()` 只给 `NodeView`，绝不把 outbound 发给页面。
 - **年份/音轨号/碟号/公司是 `tag.Credit` 的另一半，只填不清。** `Credit` 和 `AudioInfo`
   都有 `Year`/`Track`/`Disc`/`Label`（还有 `Credit.AlbumID`），写进 FLAC 的 `DATE`/
   `TRACKNUMBER`/`DISCNUMBER`/`LABEL` 和 ID3v2.3 的 `TYER`/`TRCK`/`TPOS`/`TPUB`。读回来

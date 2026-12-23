@@ -507,7 +507,7 @@ func (s *Server) handleCoverFetch(w http.ResponseWriter, r *http.Request) {
 		musicID = sug.Best
 	}
 
-	data, mime, err := cover.FetchOfficial(r.Context(), nil, musicID)
+	data, mime, err := cover.FetchOfficial(r.Context(), s.ipPoolHTTPClient(), musicID)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "%v", err)
 		return

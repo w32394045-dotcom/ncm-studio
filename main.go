@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"ncm-studio/internal/backfill"
+	"ncm-studio/internal/ippool"
 	"ncm-studio/internal/job"
 	"ncm-studio/internal/lyric"
 	"ncm-studio/internal/pipeline"
@@ -131,7 +132,16 @@ func main() {
 	cfg := st.Config()
 	dirs.Scan, dirs.Output, dirs.Workspace = cfg.Dir, cfg.Output, cfg.Workspace
 
-	caches := &lyricCaches{store: st}
+	// The IP pool is the app's own way around NetEase's per-IP search refusal:
+	// an embedded sing-box dials every NetEase request through one of the
+	// subscription's nodes, and the account login is not sent through it. It
+	// is a no-op until the user imports a subscription on its own page.
+	ipPool := ippool.New(filepath.Join(cfg.Workspace, "ippool.json"))
+	defer ipPool.Close()
+	if err := ipPool.Start(); err != nil {
+		log.Printf("ip pool: %v", err)
+	}
+	caches := &lyricCaches{store: st, pool: ipPool}
 	pool := job.New(cfg.Workers, makeProcessor(st, caches))
 
 	// The lyrics backfill gets its own pool: starting a batch cancels whatever
@@ -190,6 +200,7 @@ func main() {
 		AI:      aiPool,
 		Credit:  creditPool,
 	}, searcher, caches.forWorkspace, buildVersion)
+	srv.SetIPPool(ipPool)
 	// The revision is shown in the about panel beside the version; both are
 	// stamped at link time by the release build.
 	web.BuildCommit = buildCommit
@@ -559,6 +570,10 @@ type lyricCaches struct {
 	// store is where the NetEase login cookie lives; a signed-in client gets a
 	// much larger search allowance, see store.Cookie.
 	store *store.Store
+	// pool is the app-local sing-box pool. Every lyric client handed out gets
+	// the pool's stable RoundTripper; when the pool is off it passes requests
+	// straight through to the normal transport.
+	pool *ippool.Manager
 }
 
 func (c *lyricCaches) forWorkspace(workspace string) *lyric.Client {
@@ -572,6 +587,9 @@ func (c *lyricCaches) forWorkspace(workspace string) *lyric.Client {
 	// for the next file rather than at the next restart.
 	if c.store != nil {
 		c.client.SetCookie(c.store.Cookie())
+	}
+	if c.pool != nil && c.client.HTTP != nil {
+		c.client.HTTP.Transport = c.pool.Transport()
 	}
 	return c.client
 }

@@ -103,7 +103,8 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           go vet ./...
-          go build ./...
+          # The IP pool embeds sing-box; with_quic registers hysteria2 / tuic.
+          go build -tags with_quic ./...
           echo "android/arm64 compiles"
       - name: static front-end check
         run: node tools/check-static.cjs
@@ -141,7 +142,7 @@ jobs:
             # expansion of "GOARM=7" is looked up as a command by the shell.
             env CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
               ${goarm:+GOARM="$goarm"} \
-              go build -trimpath -ldflags "$LDFLAGS" -o "$out" .
+              go build -tags with_quic -trimpath -ldflags "$LDFLAGS" -o "$out" .
             # Windows gets the extension that makes it double-clickable.
             [ "$goos" = "windows" ] && mv "$out" "${out}.exe"
           done <<'TARGETS'

@@ -21,6 +21,7 @@ import (
 	"ncm-studio/internal/ai"
 	"ncm-studio/internal/backfill"
 	"ncm-studio/internal/cover"
+	"ncm-studio/internal/ippool"
 	"ncm-studio/internal/job"
 	"ncm-studio/internal/store"
 )
@@ -49,6 +50,10 @@ type Server struct {
 	searcher *backfill.Searcher
 	// clients hands out the lyric client for a workspace.
 	clients backfill.ClientFor
+	// ipPool is the app-local proxy pool (embedded sing-box). Nil in tests
+	// that do not set it, and nil until main wires it, which simply means no
+	// IP rotation; every other path behaves as before.
+	ipPool *ippool.Manager
 	// writeSem bounds how many files are rewritten at once.
 	writeSem chan struct{}
 
@@ -102,6 +107,10 @@ func New(st *store.Store, pools Pools, searcher *backfill.Searcher, clients back
 		writeSem: make(chan struct{}, 2),
 	}
 }
+
+// SetIPPool attaches the process-wide IP pool so the IP-pool page and the
+// NetEase cover downloads can reach it. main calls it once, before serving.
+func (s *Server) SetIPPool(p *ippool.Manager) { s.ipPool = p }
 
 // coverStore returns the cover library for the configured workspace.
 //
@@ -240,6 +249,14 @@ func (s *Server) Handler() http.Handler {
 	// stop splitting one album into several cards.
 	mux.HandleFunc("GET /api/albums", s.handleAlbums)
 	mux.HandleFunc("POST /api/albums/unify", s.handleAlbumUnify)
+	// App-local IP pool: embedded sing-box routes all NetEase traffic through
+	// subscription nodes and rotates on the search rate limit. No system proxy.
+	mux.HandleFunc("GET /api/ip/state", s.handleIPState)
+	mux.HandleFunc("POST /api/ip/import", s.handleIPImport)
+	mux.HandleFunc("POST /api/ip/test", s.handleIPTest)
+	mux.HandleFunc("POST /api/ip/refetch", s.handleIPRefetch)
+	mux.HandleFunc("POST /api/ip/settings", s.handleIPSettings)
+	mux.HandleFunc("POST /api/ip/clear", s.handleIPClear)
 
 	return logRequests(sameOrigin(mux))
 }

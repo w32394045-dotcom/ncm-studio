@@ -124,7 +124,7 @@ decided again, and when the two disagreed you got "chose overwrite but it ran as
 
 ## Web interface
 
-Eleven tabs:
+Twelve tabs:
 
 - **Convert** — three directory cards at the top, one click to change any of them. Choose a directory,
   scan, tick, start; progress is pushed per row over SSE and can be stopped at any time. `.ncm` files
@@ -201,6 +201,9 @@ Eleven tabs:
   (see "One album shown as several cards").
 - **Advanced edit** — every tag of a file as editable "key — value" rows (see "Advanced edit
   mode"); the same editor is also reachable from inside the cover editor.
+- **IP pool** — import a proxy subscription and let the embedded sing-box carry all of this
+  app's NetEase requests through its nodes; a rate-limited egress IP is swapped for the next
+  one automatically (see "IP pool: rotating egress IPs inside the app").
 - **Files** — browse the disk, rename, delete, download, or make a directory the scan source. On
   Windows every partition is its own entry (a row of drive letters at the top, and the first crumb is
   the drive letter itself), so D:, E:, external hard disks and phone USB sticks can all be entered
@@ -485,6 +488,50 @@ What the repair does and does not touch:
 
 Because this is a change to tags the user owns, the page asks once before writing and shows, per
 album, how many files were rewritten, how many already matched, and any file that failed.
+
+## IP pool: rotating egress IPs inside the app
+
+NetEase refuses the search endpoint after a handful of anonymous requests from one IP:
+HTTP 200 with `{"code":405,"msg":"操作频繁，请稍候再试"}`. The **IP pool** tab is the alternative to
+waiting: import a proxy subscription you already have and the app dials its NetEase requests
+(search, lyrics, song detail, album, artwork) through one of its nodes.
+
+- **Everything is inside ncm-studio.** sing-box 1.14.11 is compiled into the binary and used as a
+  library; the app's own HTTP transports dial through its outbounds directly. There is no listening
+  port, no TUN, no system proxy setting and no admin right. Other programs are unaffected, and
+  closing ncm-studio closes the pool with it.
+- **Subscriptions**: a v2rayN-style link list (base64 or plain) with `vmess://`, `vless://`,
+  `trojan://`, `ss://`, `hysteria2://` / `hy2://`, `tuic://`, or a sing-box JSON subscription
+  (`outbounds`). Clash YAML is not parsed — ask that provider for a v2rayN link list instead.
+  Unsupported lines are skipped and counted. The subscription URL is a credential: it is stored
+  only in `<workspace>/ippool.json` and never sent back to the page.
+- **Test latency / find live nodes** (also run automatically after an import): each node is probed
+  through its own outbound — a real HTTPS request to NetEase for latency and reachability, plus an
+  IP-echo service through the same node for the **egress IP**. A node that answers TCP but cannot
+  carry traffic is dead. Several nodes behind one egress IP count as one IP: the history, the
+  cooling state and the rotation key off the measured egress IP, not the node name.
+- **All NetEase requests go through the pool while it is on**, and the login cookie (`MUSIC_U`) is
+  stripped before anything is sent through a node. Without a session the 405 is a statement about
+  the egress IP, which is exactly what can be rotated.
+- **On a rate-limit answer** (`{"code":405}` / `406`, or HTTP 429) the egress IP is marked cooling
+  for five minutes (every node sharing that IP too), and the same request is retried on the next
+  alive IP, lowest latency first. A node that is alive and not refused is kept until it is refused.
+  Every attempt is visible in **Egress IPs used**: requests served, how many times it was refused,
+  and the cooldown while one is active.
+- **When the pool is exhausted** (every IP cooling or dead): with **Refetch the subscription when
+  used up** ticked, the subscription is pulled again, new nodes are probed and the request
+  continues on a new IP. **Max refetches per batch** limits this to 3 / 5 / 10, or choose
+  **Unlimited**. With the box unticked nothing is fetched. Unlimited stops by itself after three
+  consecutive pulls that bring no new egress IP, and pauses for a minute — pulling a fixed
+  subscription more cannot conjure new IPs.
+- Settings, nodes and IP history live in `<workspace>/ippool.json` (0600; it holds credentials —
+  do not share the file). **Delete subscription** removes the link, nodes and history and turns
+  the pool off. The checkbox turns the pool off without deleting anything: NetEase requests then
+  go direct again under the normal login setting.
+
+Limits, stated plainly: this rotates **egress IPs**. It does nothing for limits tied to an account,
+and a provider whose nodes all share one IP (or whose IPs are already refused) cannot help. Those
+cases show up in the list as dead / cooling IPs, never as a silent fallback to direct.
 
 ## Slow storage: USB drives / external disks / memory cards
 
