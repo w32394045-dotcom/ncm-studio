@@ -98,11 +98,19 @@
 | 3 | 转换一首纯音乐/无歌词歌，行文「歌词获取失败」，也不写 `no-lyrics.json` | `pipeline.Process` 把 ErrNotFound 放进 `Warnings`；main 用 `len(Warnings)>0 → lyricState="failed"`，无法区分无歌词和真失败，且 MarkNoLyrics 条件错位 | `Result.LyricsNone/LyricsFailed` 两旗；ErrNotFound 不再 warning；`lyricResultState` 显式三分，只有 confirmedNone MarkNoLyrics | pipeline 两条测试（纯音乐占位→none，405→failed）+ main 9 case 单测 |
 | 4 | （差点）歌词关闭或没找到 ID 的转换也被写成「已确认无歌词」 | 旧 main 只要 `lyricState=="none"` 就 MarkNoLyrics；none 同时表示没请求 | 只有 `confirmedNone` 才 MarkNoLyrics；其它 none 不清不写 | `TestLyricResultStateSeparatesNoLyricsFromFailure` 断言 confirmed 位 |
 
+### v1.7.12 发版结果（已实测）
+
+- commit `27c2c79`（`albums: fold duplicate album names, map tracks across ids, align song identity; convert: no lyrics is not a failure (v1.7.12)`），tag `v1.7.12`；main 已推。
+- CI run `51903512811` **success**：创建 05:33:02Z → 结束 05:41:03Z（约 **8 分 01 秒**）。`test` 05:33:10Z→05:36:37Z success（带 `with_quic with_utls`）；10 个 `compile` legs 全部 success；`binaries` 05:38:08Z→05:39:39Z success；`windows-setup`、`linux-packages` success；`release` 05:40:23Z→05:41:03Z success。
+- Release `v1.7.12`：release id `498085104`，17 assets，`draft=false`、`prerelease=false`，published 05:41:00Z；release body 含「折叠」/「无歌词」说明。
+- 产物校验：`ncm-studio-1.7.12-windows-amd64-setup.exe` 10,871,068 B，sha256 `2a50f929b346a0fe55af706de2cdfbcee4b1b928cc6b47bad4f4e0790cfc2204`，与 `checksums.txt` 和 GitHub asset digest 三方一致；下载后 `ProductVersion` / `FileVersion` = **1.7.12**。
+- 链接：https://github.com/w32394045-dotcom/ncm-studio/releases/tag/v1.7.12
+
 ### 待真机
 
 - **未在用户真实 `D:\ncm-music` 上执行合并**：只读复算过折叠分组（4 组），未改这四个 Kleiber 文件；用户装 v1.7.12 后需自行：专辑 → 打开封面开关 → 扫描 → 勾 `152843763`（3 首）→ 勾 `447178`（1 首）→ 警告点「仍要合并」→ 勾「合并时同时对齐歌曲 ID、歌名和歌手」→「合并所选」→ 确认。预期得到一行 4 首、Track 6。
 - 合并会改写源文件的 `NETEASE_MUSIC_ID/TITLE/ARTIST`（选了可选开关时）；文件已有歌词/翻译原样保留，但以后按新 ID 查歌词/封面。没有在真实文件上验证歌词/翻译是否受播放器显示影响。
-- 非中英文案母语校对待人工；v1.7.12 的 CI/发布结果等发版后补。
+- 非中英文案母语校对待人工。
 
 ## v1.7.11 · 专辑页按「原始封面」强制对齐同名多编号（2026-12-26）
 
