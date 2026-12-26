@@ -1002,6 +1002,25 @@ dialog.dlg-wide[open]{
   color:var(--border-strong);
 }
 
+/* ── Album cover alignment ──────────────────────────────────────────────── */
+/* While the switch is on, albums of one name that share a recorded original
+   cover are framed in the same random colour. Choosing the first album drops
+   every other colour and marks that batch in red, so only the albums that can
+   really be merged with the choice stay highlighted. */
+.item.album-frame{
+  box-shadow:inset 0 0 0 2px var(--album-frame, var(--ok));
+  border-radius:var(--r-sm);
+}
+.item.album-same{
+  box-shadow:inset 0 0 0 2px var(--danger);
+  border-radius:var(--r-sm);
+}
+.album-cover-tools{ margin:8px 0 2px; padding-top:10px; border-top:1px dashed var(--border); }
+.album-cover-tools > .hint{ margin:0 0 8px; }
+.album-cover-bar{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.album-cover-bar .spacer{ flex:1 1 auto; }
+.album-cover-bar .hint{ margin:0; }
+
 /* ── Segmented control ──────────────────────────────────────────────────── */
 /* Two or three mutually exclusive modes that apply to a whole batch. A radio
    group would do the same job but reads as a form; this reads as a switch,
@@ -1475,6 +1494,28 @@ dialog.dlg-wide[open]{
         </button>
       </div>
       <p class="hint" data-i18n="albums.rule"></p>
+      <!-- A separate, opt-in switch. Cover alignment never runs as part of
+           "Unify all": it is the only repair that rewrites the album id, and it
+           judges from the saved original artwork rather than from the audio. -->
+      <label class="check" style="margin-top:4px">
+        <input type="checkbox" id="albumCoverAlign">
+        <span data-i18n="albums.coverAlign"></span>
+      </label>
+      <p class="hint" data-i18n="albums.coverAlignHint"></p>
+      <div class="album-cover-tools" id="albumCoverTools" hidden>
+        <p class="hint" data-i18n="albums.coverPickHint"></p>
+        <div class="album-cover-bar">
+          <span class="hint" id="albumCoverChosen" hidden></span>
+          <span class="spacer"></span>
+          <button class="btn btn-sm" id="albumCoverClear" type="button" hidden>
+            <span data-i18n="albums.coverClear"></span>
+          </button>
+          <button class="btn btn-sm btn-primary" id="albumCoverMerge" type="button" hidden>
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg>
+            <span data-i18n="albums.coverMerge"></span>
+          </button>
+        </div>
+      </div>
       <div class="listhead">
         <span id="albumSummary"></span>
         <span class="spacer"></span>
@@ -7429,7 +7470,112 @@ function infoFacts(e) {
 // catalogue's album-level artist credit in ALBUMARTIST (TPE2 on MP3). A track's
 // own ARTIST list — which legitimately changes from track to track — is never
 // touched, and nothing is grouped by folder or guessed from names.
-const AL = { scan: null, loaded: false, busy: false, last: [] };
+// coverAlign is the independent "use the original cover to force alignment"
+// switch. It is stored per browser like the other batch choices, never in the
+// server config, and is off until the user turns it on. coverSel is the albums
+// ticked for one merge, in the order they were ticked: the first is the
+// picture every later pick is checked against. coverColors maps a batch key
+// (name + original-cover digest) to the random colour assigned for this scan.
+const AL = {
+  scan: null, loaded: false, busy: false, last: [],
+  coverAlign: false, coverSel: [], coverForce: false, picking: false,
+  coverColors: {}, frameCounts: new Map(), clusterCounts: new Map(),
+};
+
+function albumNormName(g) {
+  return String((g && g.album) || "").trim().toLowerCase();
+}
+
+function albumById(id) {
+  return ((AL.scan && AL.scan.albums) || []).find((g) => g.albumId === id) || null;
+}
+
+function albumClusterCounts(albums) {
+  const counts = new Map();
+  for (const g of albums) {
+    const k = albumNormName(g);
+    if (k) counts.set(k, (counts.get(k) || 0) + 1);
+  }
+  return counts;
+}
+
+function albumPickable(g) {
+  return AL.coverAlign && (AL.clusterCounts.get(albumNormName(g)) || 0) >= 2;
+}
+
+// albumFrameKey identifies the batch an album belongs to: same album name and
+// same recorded original cover. Conflict or missing records have no batch.
+function albumFrameKey(g) {
+  const k = albumNormName(g);
+  if (!k || !g || !g.originalCover || g.originalCoverConflict) return "";
+  return k + "\u0000" + g.originalCover;
+}
+
+// coverSame is the only "these covers are the same picture" test the page
+// uses. It deliberately returns false when either side has no usable original
+// record: the absence of evidence is not evidence of a match.
+function coverSame(a, b) {
+  return !!(a && b && albumNormName(a) === albumNormName(b) &&
+    a.originalCover && b.originalCover && a.originalCover === b.originalCover);
+}
+
+function albumCoverAnchor() {
+  return AL.coverSel.length ? albumById(AL.coverSel[0]) : null;
+}
+
+function refreshAlbumCoverForce() {
+  const anchor = albumCoverAnchor();
+  AL.coverForce = !!anchor && AL.coverSel.slice(1).some((id) => {
+    const g = albumById(id);
+    return !g || !coverSame(anchor, g);
+  });
+}
+
+// assignAlbumCoverColors gives each alignable batch one random colour for this
+// scan. Only batches of two or more albums (same name, same original cover)
+// are coloured: a picture with no same-name partner has nothing to align with.
+function assignAlbumCoverColors(albums) {
+  AL.coverColors = {};
+  const counts = new Map();
+  for (const g of albums) {
+    const key = albumFrameKey(g);
+    if (key) counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const keys = [...counts.keys()].filter((k) => counts.get(k) >= 2);
+  // No reds here: red is reserved for the chosen batch once the first album is
+  // ticked, so an initial random colour must never be mistaken for it.
+  const palette = ["#15803D", "#2563EB", "#7C3AED", "#0F766E", "#0369A1", "#A16207", "#4D7C0F", "#C026D3", "#0891B2", "#4338CA"];
+  for (let i = palette.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [palette[i], palette[j]] = [palette[j], palette[i]];
+  }
+  const hue0 = Math.random() * 360;
+  keys.forEach((key, i) => {
+    AL.coverColors[key] = i < palette.length
+      ? palette[i]
+      : "hsl(" + (60 + Math.round((hue0 + i * 137.508) % 240)) + " 62% 38%)";
+  });
+}
+
+// pruneAlbumCoverSelection drops picks that no longer exist or no longer
+// share the first pick's name after a fresh scan. It never widens a selection.
+function pruneAlbumCoverSelection() {
+  const kept = [];
+  let anchor = null;
+  for (const id of AL.coverSel) {
+    const g = albumById(id);
+    if (!g) continue;
+    if (!anchor) {
+      if ((AL.clusterCounts.get(albumNormName(g)) || 0) < 2) continue;
+      anchor = g;
+    } else if (albumNormName(g) !== albumNormName(anchor)) {
+      continue;
+    }
+    kept.push(id);
+  }
+  AL.coverSel = kept;
+  refreshAlbumCoverForce();
+}
 
 async function scanAlbums() {
   const dir = $("albumDir").value.trim() || audioRoot();
@@ -7441,8 +7587,12 @@ async function scanAlbums() {
   label.textContent = t("source.scanning");
   try {
     const recursive = $("albumRecursive").checked ? "1" : "0";
-    AL.scan = await api("/api/albums?dir=" + encodeURIComponent(dir) + "&recursive=" + recursive);
+    const align = AL.coverAlign ? "&coverAlign=1" : "";
+    AL.scan = await api("/api/albums?dir=" + encodeURIComponent(dir) + "&recursive=" + recursive + align);
     AL.loaded = true;
+    AL.clusterCounts = albumClusterCounts(AL.scan.albums || []);
+    assignAlbumCoverColors(AL.scan.albums || []);
+    pruneAlbumCoverSelection();
     if (audioRoot() !== dir) saveConfig({ audioDir: dir });
     renderAlbums();
   } catch (err) {
@@ -7477,6 +7627,50 @@ function renderAlbums() {
   const note = $("albumResult");
   note.hidden = !(AL.last && AL.last.length);
   note.textContent = (AL.last || []).join("\n");
+
+  // What this render considers a candidate, kept where the row builder and
+  // the cover controls can both read it.
+  AL.clusterCounts = albumClusterCounts(albums);
+  AL.frameCounts = new Map();
+  for (const g of albums) {
+    const key = albumFrameKey(g);
+    if (key) AL.frameCounts.set(key, (AL.frameCounts.get(key) || 0) + 1);
+  }
+  const pickable = albums.filter(albumPickable).length;
+  const alignOn = AL.coverAlign;
+  $("albumCoverAlign").checked = alignOn;
+  $("albumCoverAlign").disabled = AL.busy;
+  $("albumCoverTools").hidden = !alignOn;
+  if (alignOn) {
+    const chosenEl = $("albumCoverChosen");
+    const clearBtn = $("albumCoverClear");
+    const mergeBtn = $("albumCoverMerge");
+    const selected = AL.coverSel.map(albumById).filter(Boolean);
+    const anchor = selected[0] || null;
+    if (!selected.length) {
+      chosenEl.textContent = pickable > 0 ? "" : t("albums.coverNoCandidates");
+      chosenEl.hidden = pickable > 0 || !albums.length;
+      clearBtn.hidden = true;
+      mergeBtn.hidden = true;
+    } else if (selected.length === 1) {
+      chosenEl.hidden = false;
+      chosenEl.textContent = anchor.originalCover
+        ? t("albums.coverPickedOne", { id: anchor.albumId })
+        : t("albums.coverPickedNoOriginal", { id: anchor.albumId });
+      clearBtn.hidden = false;
+      mergeBtn.hidden = true;
+    } else {
+      const target = albumCoverTarget(selected);
+      chosenEl.hidden = false;
+      chosenEl.textContent = t("albums.coverPickedMany", {
+        n: selected.length, album: albumLabel(target), id: target.albumId, tracks: target.tracks,
+      });
+      clearBtn.hidden = false;
+      mergeBtn.hidden = false;
+    }
+    clearBtn.disabled = AL.busy || AL.picking;
+    mergeBtn.disabled = AL.busy || AL.picking;
+  }
   for (const g of albums) list.appendChild(buildAlbumRow(g));
 }
 
@@ -7484,6 +7678,41 @@ function buildAlbumRow(g) {
   const li = document.createElement("li");
   li.className = "item";
   li.dataset.albumId = String(g.albumId);
+
+  // Coloured frame while the switch is on and nothing is picked yet: the same
+  // colour means the same batch (same name and same recorded original cover).
+  // Once a first album is picked every other colour disappears; only the
+  // chosen album's batch stays framed, in red.
+  if (AL.coverAlign) {
+    const anchor = albumCoverAnchor();
+    if (anchor) {
+      if (coverSame(anchor, g)) li.classList.add("album-same");
+    } else {
+      const key = albumFrameKey(g);
+      if (key && AL.frameCounts.get(key) >= 2) {
+        li.classList.add("album-frame");
+        li.style.setProperty("--album-frame", AL.coverColors[key] || "var(--ok)");
+      }
+    }
+    if (AL.coverSel.includes(g.albumId)) li.classList.add("picked");
+  }
+
+  // Only albums of a name that occurs under several album ids can take part:
+  // the whole feature is about joining those ids, never two different albums.
+  if (albumPickable(g)) {
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.className = "item-check";
+    cb.checked = AL.coverSel.includes(g.albumId);
+    const anchor = albumCoverAnchor();
+    cb.disabled = AL.busy || AL.picking || (!!anchor && albumNormName(anchor) !== albumNormName(g));
+    cb.setAttribute("aria-label", t("albums.coverPickAria", { album: albumLabel(g), id: g.albumId }));
+    cb.addEventListener("change", () => {
+      if (cb.checked) pickAlbumForCover(g);
+      else unpickAlbumForCover(g.albumId);
+    });
+    li.appendChild(cb);
+  }
 
   const icon = document.createElement("span");
   icon.className = "item-icon";
@@ -7517,6 +7746,23 @@ function buildAlbumRow(g) {
     const chip = document.createElement("span");
     chip.className = "chip chip-ok";
     chip.textContent = t("albums.uniform") + " · " + ((g.albumArtists[0] && g.albumArtists[0].value) || "");
+    vars.appendChild(chip);
+  }
+  // Why an album is (or is not) in a coloured batch. Only same-name
+  // candidates carry this; every other row is untouched.
+  if (AL.coverAlign && (AL.clusterCounts.get(albumNormName(g)) || 0) >= 2) {
+    const chip = document.createElement("span");
+    if (g.originalCoverConflict) {
+      chip.className = "chip chip-err";
+      chip.textContent = t("albums.coverConflict");
+    } else if (g.originalCover) {
+      chip.className = "chip";
+      chip.textContent = t("albums.coverKnown");
+      chip.title = g.originalCover;
+    } else {
+      chip.className = "chip";
+      chip.textContent = t("albums.coverNone");
+    }
     vars.appendChild(chip);
   }
   main.append(nm, meta, vars);
@@ -7580,6 +7826,159 @@ async function unifyAlbums(ids, groups) {
     await scanAlbums();
   } catch (err) {
     toast(t("albums.fixFailed", { msg: err.message }), "err");
+  } finally {
+    AL.busy = false;
+    renderAlbums();
+  }
+}
+
+// albumCoverTarget mirrors the server's majority rule: the selected album with
+// the most files keeps its id; a tie keeps the album picked first.
+function albumCoverTarget(selected) {
+  let target = selected[0];
+  for (const g of selected.slice(1)) {
+    if ((g.tracks || 0) > (target.tracks || 0)) target = g;
+  }
+  return target;
+}
+
+// pickAlbumForCover adds one ticked album to the merge selection. The first
+// pick becomes the anchor: the server and the page then treat every later pick
+// through the anchor's recorded original cover. A pick that cannot be shown to
+// share that picture is only accepted after the user says so explicitly.
+async function pickAlbumForCover(g) {
+  if (AL.busy || AL.picking) return;
+  const anchor = albumCoverAnchor();
+  if (!anchor) {
+    AL.coverSel = [g.albumId];
+    refreshAlbumCoverForce();
+    renderAlbums();
+    return;
+  }
+  if (albumNormName(anchor) !== albumNormName(g)) {
+    renderAlbums();
+    return;
+  }
+  if (!coverSame(anchor, g)) {
+    AL.picking = true;
+    renderAlbums();
+    const both = !!(anchor.originalCover && g.originalCover);
+    const proceed = await askConfirm({
+      title: t("albums.coverWarnTitle"),
+      body: t(both ? "albums.coverWarnDiff" : "albums.coverWarnUnknown", {
+        first: anchor.albumId, other: g.albumId,
+      }),
+      confirmText: t("albums.coverWarnContinue"),
+      danger: true,
+    });
+    AL.picking = false;
+    if (!proceed) {
+      renderAlbums();
+      return;
+    }
+  }
+  if (!AL.coverSel.includes(g.albumId)) AL.coverSel.push(g.albumId);
+  refreshAlbumCoverForce();
+  renderAlbums();
+}
+
+function unpickAlbumForCover(id) {
+  if (AL.busy || AL.picking) return;
+  AL.coverSel = AL.coverSel.filter((x) => x !== id);
+  refreshAlbumCoverForce();
+  renderAlbums();
+}
+
+function clearAlbumCoverSelection() {
+  if (AL.busy || AL.picking) return;
+  AL.coverSel = [];
+  AL.coverForce = false;
+  renderAlbums();
+}
+
+function onAlbumCoverToggle() {
+  if (AL.busy || AL.picking) {
+    $("albumCoverAlign").checked = AL.coverAlign;
+    return;
+  }
+  AL.coverAlign = $("albumCoverAlign").checked;
+  saveUI({ albumCoverAlign: AL.coverAlign });
+  AL.coverSel = [];
+  AL.coverForce = false;
+  if (AL.coverAlign) {
+    // The evidence is only gathered when the switch is on, so turning it on
+    // always asks the server for a scan that carries the original covers.
+    scanAlbums();
+  } else {
+    renderAlbums();
+  }
+}
+
+async function mergeSelectedAlbums() {
+  if (AL.busy || AL.picking) return;
+  const selected = AL.coverSel.map(albumById).filter(Boolean);
+  if (selected.length < 2) return;
+  const target = albumCoverTarget(selected);
+  const sources = selected.filter((g) => g.albumId !== target.albumId);
+  const files = sources.reduce((n, g) => n + (g.tracks || 0), 0);
+  const anchor = selected[0];
+  const forced = selected.slice(1).filter((g) => !coverSame(anchor, g)).length;
+  let body = t("albums.coverConfirmBody", {
+    album: albumLabel(target),
+    sources: sources.map((g) => g.albumId).join(", "),
+    n: files,
+    target: target.albumId,
+    tracks: target.tracks,
+  });
+  if (forced) body += " " + t("albums.coverConfirmForced");
+  const ok = await askConfirm({
+    title: t("albums.coverConfirmTitle"),
+    body: body,
+    danger: forced > 0,
+    confirmText: t("albums.coverMerge"),
+  });
+  if (!ok) return;
+
+  AL.busy = true;
+  renderAlbums();
+  try {
+    const dir = $("albumDir").value.trim() || audioRoot();
+    const out = await post("/api/albums/cover-align", {
+      dir: dir,
+      recursive: $("albumRecursive").checked,
+      albumIds: selected.map((g) => g.albumId),
+      force: forced > 0,
+    });
+    const lines = [];
+    let bad = out.failed || 0;
+    for (const r of out.results || []) {
+      const name = r.album || t("albums.unnamed");
+      if (r.error) {
+        bad++;
+        lines.push(t("albums.coverResultError", { album: name, msg: r.error }));
+      } else {
+        lines.push(t("albums.coverResultOne", {
+          album: name, target: r.targetId, changed: r.changed, same: r.already, failed: r.failed,
+        }));
+      }
+      for (const e of r.errors || []) lines.push("  " + e);
+    }
+    AL.last = lines;
+    AL.busy = false;
+    AL.coverSel = [];
+    AL.coverForce = false;
+    if (!out.results || !out.results.length) {
+      toast(t("albums.coverNothing"), "ok");
+    } else if (out.results.find((r) => r.error)) {
+      // The catalogue refused the target, so no file was written: show its
+      // reason in the toast as well as in the result lines.
+      toast(t("albums.coverFailed", { msg: out.results.find((r) => r.error).error }), "err");
+    } else {
+      toast(t("albums.coverDone", { changed: out.changed || 0, failed: out.failed || 0 }), bad ? "err" : "ok");
+    }
+    await scanAlbums();
+  } catch (err) {
+    toast(t("albums.coverFailed", { msg: err.message }), "err");
   } finally {
     AL.busy = false;
     renderAlbums();
@@ -9119,6 +9518,9 @@ $("albumBrowse").addEventListener("click", async () => {
   scanAlbums();
 });
 $("albumRecursive").addEventListener("change", () => saveUI({ albumRecursive: $("albumRecursive").checked }));
+$("albumCoverAlign").addEventListener("change", onAlbumCoverToggle);
+$("albumCoverClear").addEventListener("click", clearAlbumCoverSelection);
+$("albumCoverMerge").addEventListener("click", mergeSelectedAlbums);
 $("albumFixAll").addEventListener("click", () => {
   const groups = ((AL.scan && AL.scan.albums) || []).filter((g) => g.needsFix);
   if (groups.length) unifyAlbums([], groups);
@@ -9578,6 +9980,9 @@ async function boot() {
   // This browser's own state comes back before anything is rendered, so the
   // first paint is already the tab and settings the user left behind.
   const ui = loadUI();
+  // The cover-alignment switch is its own remembered choice, off by default.
+  AL.coverAlign = !!ui.albumCoverAlign;
+  $("albumCoverAlign").checked = AL.coverAlign;
 
   setLang(S.cfg.lang || detectLang(), false);
   syncSettings();

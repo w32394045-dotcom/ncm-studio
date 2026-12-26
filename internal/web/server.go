@@ -249,6 +249,10 @@ func (s *Server) Handler() http.Handler {
 	// stop splitting one album into several cards.
 	mux.HandleFunc("GET /api/albums", s.handleAlbums)
 	mux.HandleFunc("POST /api/albums/unify", s.handleAlbumUnify)
+	// Cover-based alignment: user-selected album ids that share a name are
+	// merged onto the majority id once their recorded original covers agree —
+	// or after the page has confirmed that the user wants to force it.
+	mux.HandleFunc("POST /api/albums/cover-align", s.handleAlbumCoverAlign)
 	// App-local IP pool: embedded sing-box routes all NetEase traffic through
 	// subscription nodes and rotates on the search rate limit. No system proxy.
 	mux.HandleFunc("GET /api/ip/state", s.handleIPState)

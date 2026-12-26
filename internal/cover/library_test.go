@@ -235,3 +235,48 @@ func TestAddRejectsEmptyImage(t *testing.T) {
 		t.Error("an empty image was accepted")
 	}
 }
+
+// The album page reads originals by audio fingerprint. That read must not be
+// the thing that creates a cover library for every track in a folder, and it
+// must find the original again after a restart.
+func TestOriginalForAudioReadsWithoutCreatingALibrary(t *testing.T) {
+	st, lib := newLibrary(t, "hash-with-original")
+	orig, err := lib.Add(KindOriginal, img(7, 80), "image/jpeg", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, ok := st.OriginalForAudio("hash-with-original")
+	if !ok || got.ID != IDOriginal || got.Digest != orig.Digest {
+		t.Fatalf("OriginalForAudio = %+v, %v; want the stored original %+v", got, ok, orig)
+	}
+
+	// A track that only has history has no original to report.
+	other, err := st.Library("hash-history-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Add(KindHistory, img(8, 80), "image/jpeg", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.OriginalForAudio("hash-history-only"); ok {
+		t.Error("a history-only library reported an original")
+	}
+
+	// A track this store has never seen is answered without leaving an empty
+	// directory behind: the scan of a library must not grow the cover store.
+	if _, ok := st.OriginalForAudio("hash-never-seen"); ok {
+		t.Error("an unknown track reported an original")
+	}
+	if _, err := os.Stat(filepath.Join(st.Root(), "hash-never-seen")); !os.IsNotExist(err) {
+		t.Errorf("a read-only lookup created a directory: %v", err)
+	}
+
+	reopened, err := NewStore(st.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok = reopened.OriginalForAudio("hash-with-original"); !ok || got.Digest != orig.Digest {
+		t.Errorf("after reopen: %+v, %v; want digest %s", got, ok, orig.Digest)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"ncm-studio/internal/cover"
 	"ncm-studio/internal/lyric"
 	"ncm-studio/internal/tag"
 )
@@ -312,5 +313,385 @@ func TestAlbumUnifyLeavesAnAlbumWithoutCatalogueCreditAlone(t *testing.T) {
 	out := f.unify(t, 999999)
 	if len(out.Results) != 1 || out.Results[0].Error == "" || out.Changed != 0 || out.Failed != 0 {
 		t.Fatalf("result = %+v, want a whole-album error and no writes", out)
+	}
+}
+
+// coverAlignCatalog answers the album detail call for the releases the cover
+// alignment fixture builds. 910001 carries every song the merged files use
+// except the two that are deliberately not on it, and is the majority target.
+func coverAlignCatalog(t *testing.T) *lyric.Client {
+	t.Helper()
+	const body = `{"code":200,"album":{"id":%d,"name":%q,"artists":[%s],"publishTime":%d,"company":%q},"songs":[%s]}`
+	target := fmt.Sprintf(body, 910001, "Shared Title", `{"id":1,"name":"Target Album Artist"}`, 1514764800000, "Target Label",
+		`{"id":9101,"no":1,"disc":1},{"id":9102,"no":2,"disc":1},{"id":9103,"no":3,"disc":1},{"id":9201,"no":4,"disc":1},{"id":9301,"no":5,"disc":1}`)
+	tie := fmt.Sprintf(body, 910007, "Tie Album", `{"id":2,"name":"Tie Artist"}`, 1577836800000, "Tie Label",
+		`{"id":9701,"no":1,"disc":1}`)
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/910001"):
+			io.WriteString(w, target)
+		case strings.HasSuffix(r.URL.Path, "/910007"):
+			io.WriteString(w, tie)
+		default:
+			io.WriteString(w, `{"code":200,"album":null,"songs":[]}`)
+		}
+	}))
+	t.Cleanup(stub.Close)
+	oldPrimary, oldFallback := lyric.AlbumEndpoint, lyric.AlbumFallbackEndpoint
+	lyric.AlbumEndpoint, lyric.AlbumFallbackEndpoint = stub.URL+"/api/v1/album", stub.URL+"/api/album"
+	t.Cleanup(func() { lyric.AlbumEndpoint, lyric.AlbumFallbackEndpoint = oldPrimary, oldFallback })
+
+	c := lyric.NewClient(t.TempDir())
+	c.HTTP = &http.Client{Timeout: 5 * time.Second}
+	c.MinInterval = 0
+	c.SearchMinInterval = 0
+	return c
+}
+
+func (f albumFixture) scanWithCoverAlign(t *testing.T) albumScan {
+	t.Helper()
+	resp, err := http.Get(f.URL + "/api/albums?dir=" + strings.ReplaceAll(f.dir, "\\", "%5C") + "&recursive=1&coverAlign=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/albums?coverAlign=1: %d %s", resp.StatusCode, body)
+	}
+	var scan albumScan
+	if err := json.Unmarshal(body, &scan); err != nil {
+		t.Fatal(err)
+	}
+	return scan
+}
+
+func (f albumFixture) postCoverAlign(t *testing.T, ids []int64, force bool) (int, albumCoverMergeResponse, string) {
+	t.Helper()
+	payload, _ := json.Marshal(albumCoverMergeRequest{Dir: f.dir, Recursive: true, AlbumIDs: ids, Force: force})
+	resp, err := http.Post(f.URL+"/api/albums/cover-align", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	var out albumCoverMergeResponse
+	if resp.StatusCode == http.StatusOK {
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatalf("decode %s: %v", body, err)
+		}
+	}
+	return resp.StatusCode, out, string(body)
+}
+
+// The cover-alignment promise, end to end on disk:
+//   - the scan reports only the recorded "true original" artwork of each album
+//     id, never the picture the audio currently carries;
+//   - selecting several ids with the same name merges the minority into the
+//     id with the most files, even when the minority was selected first;
+//   - every field of the target release is written in one pass, while audio,
+//     the current cover, lyrics and the track's own ARTIST list stay;
+//   - ids whose originals differ (or are missing) are refused unless forced;
+//   - a tie keeps the id selected first; ids with different names are refused.
+func TestAlbumCoverAlignMergesOnlyByRecordedOriginalCover(t *testing.T) {
+	f := newAlbumFixture(t)
+	f.app.clients = func(string) *lyric.Client { return coverAlignCatalog(t) }
+
+	// The fixture from newAlbumFixture has a dir we replace with our own
+	// library so the ids and names are exactly the ones the stub knows.
+	dir := t.TempDir()
+	f.dir = dir
+
+	origA := append([]byte{0xFF, 0xD8, 0xFF}, bytes.Repeat([]byte("original-A"), 60)...)
+	origB := append([]byte{0xFF, 0xD8, 0xFF}, bytes.Repeat([]byte("original-B"), 60)...)
+	curC := append([]byte{0xFF, 0xD8, 0xFF}, bytes.Repeat([]byte("current-C"), 60)...)
+	curD := append([]byte{0xFF, 0xD8, 0xFF}, bytes.Repeat([]byte("current-D"), 60)...)
+
+	write := func(name string, albumID, musicID int64, album, artist, aa string, year, track, disc int) string {
+		return writeAlbumFixture(t, dir, name, &tag.Tags{
+			Title:       name[:len(name)-len(filepath.Ext(name))],
+			Artists:     []string{"Performer " + name},
+			AlbumArtist: aa,
+			Album:       album,
+			Year:        year,
+			Track:       track,
+			Disc:        disc,
+			Label:       "Old Label " + name,
+			Lyrics:      "[00:00.00] " + name,
+			MusicID:     musicID,
+			AlbumID:     albumID,
+		})
+	}
+	paths := map[string]string{}
+	// Target: 3 files under 910001.
+	paths["t1"] = write("t1.flac", 910001, 9101, "Shared Title", "", "Old Target AA", 2010, 1, 1)
+	paths["t2"] = write("t2.flac", 910001, 9102, "Shared Title", "", "Old Target AA", 2010, 2, 1)
+	paths["t3"] = write("t3.flac", 910001, 9103, "Shared Title", "", "Old Target AA", 2010, 3, 1)
+	// Two minority ids with the same original cover A as the target.
+	paths["m1"] = write("m1.flac", 910002, 9201, "Shared Title", "", "Minority AA", 2005, 9, 2)
+	paths["p1"] = write("p1.flac", 910008, 9801, "Shared Title", "", "Other Minority AA", 2006, 7, 2)
+	// Same name, different original cover.
+	paths["o1"] = write("o1.flac", 910003, 9301, "Shared Title", "", "Other AA", 2007, 8, 2)
+	// Same name, no original cover recorded.
+	// The writer seeds its audio from the name's rune sum, so z1 avoids the
+	// same fingerprint as t2 while still being a different track.
+	paths["u1"] = write("z1.flac", 910004, 9401, "Shared Title", "", "Unknown AA", 2008, 6, 2)
+	// A different name, so it can never be merged with the above.
+	paths["n1"] = write("n1.flac", 910005, 9501, "Another Title", "", "Another AA", 2009, 1, 1)
+	// Two ids with one file each and the same original: a tie.
+	paths["e1"] = write("e1.flac", 910006, 9601, "Tie Album", "", "Old Tie AA", 2011, 1, 1)
+	paths["e2"] = write("e2.flac", 910007, 9701, "Tie Album", "", "Old Tie AA", 2011, 1, 1)
+
+	// Only these files have a recorded original. The target's recorded
+	// originals are A (t1, t2); t3 has none. m1 and p1 recorded A; o1 B.
+	record := func(keys ...string) {
+		for _, k := range keys {
+			art := origA
+			if k == "o1" {
+				art = origB
+			}
+			hash, err := tag.AudioFingerprint(paths[k])
+			if err != nil {
+				t.Fatal(err)
+			}
+			lib, err := f.app.libraryFor(hash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := lib.Add(cover.KindOriginal, art, "image/jpeg", ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	record("t1", "t2", "m1", "p1", "o1", "n1", "e1", "e2")
+
+	// Now change the pictures the audio carries: they must be irrelevant to
+	// the judgement and must survive the merge untouched.
+	setCover := func(k string, data []byte) {
+		if err := tag.SetCover(paths[k], data, "image/jpeg", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setCover("t1", curC)
+	setCover("m1", curD)
+	setCover("u1", origA) // looks like A, but there is no original record
+
+	beforeFingerprint := map[string]string{}
+	targetBefore := map[string][]byte{}
+	for k, p := range paths {
+		fp, err := tag.AudioFingerprint(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		beforeFingerprint[k] = fp
+		if k == "t1" || k == "t2" || k == "t3" {
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			targetBefore[k] = raw
+		}
+	}
+
+	// Without coverAlign nothing is fingerprinted or reported.
+	plain := f.scan(t)
+	if plain.CoverAlign {
+		t.Error("plain scan says coverAlign=1")
+	}
+	if g := findAlbum(plain, 910001); g == nil || g.OriginalCover != "" || g.OriginalCoverCount != 0 {
+		t.Errorf("plain scan carries cover evidence: %+v", g)
+	}
+
+	scan := f.scanWithCoverAlign(t)
+	if !scan.CoverAlign {
+		t.Fatal("cover-aligned scan did not say so")
+	}
+	wantA, wantB := cover.Digest(origA), cover.Digest(origB)
+	checks := []struct {
+		id       int64
+		digest   string
+		files    int
+		conflict bool
+	}{
+		{910001, wantA, 2, false}, // t1+t2 recorded A; t3 contributes nothing
+		{910002, wantA, 1, false}, // m1
+		{910008, wantA, 1, false}, // p1
+		{910003, wantB, 1, false}, // o1
+		{910004, "", 0, false},    // current cover looks like A, but no original
+		{910005, "", 0, false},    // one id under this name: not a candidate
+		{910006, wantA, 1, false},
+		{910007, wantA, 1, false},
+	}
+	for _, c := range checks {
+		g := findAlbum(scan, c.id)
+		if g == nil {
+			t.Fatalf("album %d missing from scan", c.id)
+		}
+		if g.OriginalCover != c.digest || g.OriginalCoverCount != c.files || g.OriginalCoverConflict != c.conflict {
+			t.Errorf("album %d cover evidence = %q/%d/%v, want %q/%d/%v",
+				c.id, g.OriginalCover, g.OriginalCoverCount, g.OriginalCoverConflict, c.digest, c.files, c.conflict)
+		}
+		if c.digest != "" && g.OriginalCoverPath == "" {
+			t.Errorf("album %d has a digest but no representative path", c.id)
+		}
+	}
+	if g := findAlbum(scan, 910001); g.OriginalCoverPath != paths["t1"] && g.OriginalCoverPath != paths["t2"] {
+		t.Errorf("album 910001 cover path = %q, want a file whose original was recorded", g.OriginalCoverPath)
+	}
+
+	// Reading originals must not create cover libraries for files without one.
+	entries, err := os.ReadDir(filepath.Join(f.workspace, "covers"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 8 {
+		t.Errorf("cover store has %d track dirs after the scan, want the 8 with a recorded original", len(entries))
+	}
+
+	// Merge the minority into the majority. The minority is listed first, and
+	// the target has more files, so the majority still wins.
+	status, out, body := f.postCoverAlign(t, []int64{910008, 910002, 910001}, false)
+	if status != http.StatusOK {
+		t.Fatalf("merge: %d %s", status, body)
+	}
+	if out.Changed != 2 || out.Failed != 0 || out.Already != 0 || len(out.Results) != 1 {
+		t.Fatalf("merge result = %+v, want 2 changed and no failures", out)
+	}
+	r := out.Results[0]
+	if r.TargetID != 910001 || r.TargetTracks != 3 || r.Artist != "Target Album Artist" ||
+		len(r.Sources) != 2 || r.Sources[0] != 910008 || r.Sources[1] != 910002 || r.Error != "" {
+		t.Errorf("merge target = %+v, want target 910001 with sources [910008 910002]", r)
+	}
+
+	// m1 was listed on the target (track 4, disc 1): its release fields all
+	// move to the target, and only those.
+	m1, err := tag.Inspect(paths["m1"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m1.AlbumID != 910001 || m1.AlbumArtist != "Target Album Artist" || m1.Album != "Shared Title" ||
+		m1.Year != 2018 || m1.Label != "Target Label" || m1.Track != 4 || m1.Disc != 1 {
+		t.Errorf("m1 release = id %d artist %q album %q year %d label %q track %d disc %d",
+			m1.AlbumID, m1.AlbumArtist, m1.Album, m1.Year, m1.Label, m1.Track, m1.Disc)
+	}
+	if m1.MusicID != 9201 || len(m1.Artists) != 1 || m1.Artists[0] != "Performer m1.flac" ||
+		m1.Lyrics.Merged == "" {
+		t.Errorf("m1 identity was lost: %+v", m1)
+	}
+	if art, err := tag.ReadCover(paths["m1"]); err != nil || !bytes.Equal(art.Data, curD) {
+		t.Errorf("m1 current cover was changed or lost: err=%v", err)
+	}
+	// p1 is not listed on the target album's track list (music 9801): its
+	// release-level fields change but its old track/disc are kept, not zeroed.
+	p1, err := tag.Inspect(paths["p1"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1.AlbumID != 910001 || p1.AlbumArtist != "Target Album Artist" || p1.Year != 2018 || p1.Label != "Target Label" {
+		t.Errorf("p1 release fields = %+v, want the target's", p1)
+	}
+	if p1.Track != 7 || p1.Disc != 2 {
+		t.Errorf("p1 track/disc = %d/%d, want the old 7/2 kept when the target does not list it", p1.Track, p1.Disc)
+	}
+	// The target's own files were not rewritten at all.
+	for _, k := range []string{"t1", "t2", "t3"} {
+		raw, err := os.ReadFile(paths[k])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(raw, targetBefore[k]) {
+			t.Errorf("%s (target) was rewritten", k)
+		}
+	}
+	// Audio is untouched on the merged files too.
+	for _, k := range []string{"m1", "p1"} {
+		if fp, _ := tag.AudioFingerprint(paths[k]); fp != beforeFingerprint[k] {
+			t.Errorf("%s audio fingerprint changed", k)
+		}
+	}
+
+	// The next scan sees one id where there were two.
+	after := f.scanWithCoverAlign(t)
+	if g := findAlbum(after, 910002); g != nil {
+		t.Errorf("910002 still exists after the merge: %+v", g)
+	}
+	if g := findAlbum(after, 910008); g != nil {
+		t.Errorf("910008 still exists after the merge: %+v", g)
+	}
+	if g := findAlbum(after, 910001); g == nil || g.Tracks != 5 || g.OriginalCover != wantA {
+		t.Errorf("910001 after merge = %+v, want 5 tracks and its recorded original", g)
+	}
+
+	// A different original cover: refused without Force, nothing written.
+	oBefore, _ := os.ReadFile(paths["o1"])
+	oFP := beforeFingerprint["o1"]
+	status, _, body = f.postCoverAlign(t, []int64{910001, 910003}, false)
+	if status != http.StatusConflict {
+		t.Fatalf("differing covers without force: %d %s, want 409", status, body)
+	}
+	if raw, _ := os.ReadFile(paths["o1"]); !bytes.Equal(raw, oBefore) {
+		t.Error("a refused merge rewrote the source file")
+	}
+	status, out, body = f.postCoverAlign(t, []int64{910001, 910003}, true)
+	if status != http.StatusOK || out.Changed != 1 || len(out.Results) != 1 || out.Results[0].TargetID != 910001 {
+		t.Fatalf("forced merge: %d %s", status, body)
+	}
+	o1, _ := tag.Inspect(paths["o1"])
+	if o1.AlbumID != 910001 || o1.AlbumArtist != "Target Album Artist" || o1.Track != 5 || o1.Disc != 1 || o1.Year != 2018 {
+		t.Errorf("forced o1 = %+v, want the target's release fields", o1)
+	}
+	if fp, _ := tag.AudioFingerprint(paths["o1"]); fp != oFP {
+		t.Error("forced merge changed the audio")
+	}
+	if art, err := tag.ReadCover(paths["o1"]); err != nil || art != nil {
+		t.Errorf("o1 cover changed by the merge: art=%v err=%v", art, err)
+	}
+
+	// No original recorded: also refused without Force (the current picture
+	// looking identical does not count), accepted with it.
+	uBefore, _ := os.ReadFile(paths["u1"])
+	status, _, body = f.postCoverAlign(t, []int64{910001, 910004}, false)
+	if status != http.StatusConflict {
+		t.Fatalf("missing original without force: %d %s, want 409", status, body)
+	}
+	if raw, _ := os.ReadFile(paths["u1"]); !bytes.Equal(raw, uBefore) {
+		t.Error("a refused merge rewrote the file without an original record")
+	}
+	status, out, body = f.postCoverAlign(t, []int64{910001, 910004}, true)
+	if status != http.StatusOK || out.Changed != 1 {
+		t.Fatalf("forced merge without original: %d %s", status, body)
+	}
+	u1, _ := tag.Inspect(paths["u1"])
+	if u1.AlbumID != 910001 || u1.Track != 6 || u1.Disc != 2 {
+		t.Errorf("forced u1 = %+v, want id 910001 and old track/disc (not on target)", u1)
+	}
+
+	// A different album name is refused even though the original covers match.
+	nBefore, _ := os.ReadFile(paths["n1"])
+	status, _, body = f.postCoverAlign(t, []int64{910001, 910005}, false)
+	if status != http.StatusBadRequest {
+		t.Fatalf("different names: %d %s, want 400", status, body)
+	}
+	if raw, _ := os.ReadFile(paths["n1"]); !bytes.Equal(raw, nBefore) {
+		t.Error("a differently named album was rewritten")
+	}
+
+	// Fewer than two albums is not a merge.
+	if status, _, _ = f.postCoverAlign(t, []int64{910001}, false); status != http.StatusBadRequest {
+		t.Errorf("single album merge: %d, want 400", status)
+	}
+
+	// A tie on file count keeps the album selected first, not the lower id.
+	status, out, body = f.postCoverAlign(t, []int64{910007, 910006}, false)
+	if status != http.StatusOK || out.Changed != 1 || len(out.Results) != 1 {
+		t.Fatalf("tie merge: %d %s", status, body)
+	}
+	if r := out.Results[0]; r.TargetID != 910007 || len(r.Sources) != 1 || r.Sources[0] != 910006 {
+		t.Errorf("tie target = %+v, want the first-selected 910007", r)
+	}
+	e1, _ := tag.Inspect(paths["e1"])
+	if e1.AlbumID != 910007 || e1.AlbumArtist != "Tie Artist" || e1.Year != 2020 || e1.Label != "Tie Label" {
+		t.Errorf("tie loser = %+v, want the tie target release", e1)
 	}
 }

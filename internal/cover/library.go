@@ -127,6 +127,46 @@ func (s *Store) Library(hash string) (*Library, error) {
 	return lib, nil
 }
 
+// OriginalForAudio returns the "true original" artwork recorded for a track,
+// addressed by its audio fingerprint, without creating a library for a track
+// that has none.
+//
+// Library is the editing entry point and creates a directory on first use. The
+// album page only reads: asking it whether a track has an original cover must
+// not leave an empty record behind for every file in the folder. A stored
+// original is written once and never removed, so reading the index is enough.
+func (s *Store) OriginalForAudio(hash string) (Entry, bool) {
+	if hash == "" || filepath.Base(hash) != hash {
+		return Entry{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if lib, ok := s.libs[hash]; ok {
+		lib.mu.Lock()
+		defer lib.mu.Unlock()
+		for _, e := range lib.data.Entries {
+			if e.ID == IDOriginal {
+				return e, true
+			}
+		}
+		return Entry{}, false
+	}
+	raw, err := os.ReadFile(filepath.Join(s.root, hash, "meta.json"))
+	if err != nil {
+		return Entry{}, false
+	}
+	var loaded meta
+	if json.Unmarshal(raw, &loaded) != nil {
+		return Entry{}, false
+	}
+	for _, e := range loaded.Entries {
+		if e.ID == IDOriginal {
+			return e, true
+		}
+	}
+	return Entry{}, false
+}
+
 // Entries returns the stored covers, newest first within each kind.
 //
 // The list is never nil, because it goes over JSON as it is: a nil slice

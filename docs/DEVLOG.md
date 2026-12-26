@@ -1,6 +1,91 @@
 # NCM Studio 工程日志
 
-> 标注规则：**已实测** = 本机/CI 真跑过并有输出；**待真机 / 待人工** = 机器测不到或本会话没有条件做；**推断** = 没验证的判断。日期均为 2026-12-23（Asia/Shanghai）。
+> 标注规则：**已实测** = 本机/CI 真跑过并有输出；**待真机 / 待人工** = 机器测不到或本会话没有条件做；**推断** = 没验证的判断。旧节日期为 2026-12-23，以下新节标题各自写日期（Asia/Shanghai）。
+
+## v1.7.11 · 专辑页按「原始封面」强制对齐同名多编号（2026-12-26）
+
+### 需求原话与最终交互
+
+用户原话（按时间）：
+
+> 「在专辑里面增加使用封面强制对齐（因为有的时候资讯一个名有好几个id）就是看封面然后就是封面如果是同一批则说明他们是一个专辑此时将少数的那个合并到多数那个专辑里这个是个独立的开关因为有时确实可能误判同时判断应该取用那个第一次封面而不是现音频里面的封面」
+>
+> 「是的就是原始封面」
+>
+> 「这个封面对齐按钮打开后就显示那个和那个可以对齐……绿框圈住两个/多个专辑那这时用户就可以选择两个/多个专辑进行合并……如果选择第一个那他后面……红色框圈出和他图片相同的专辑如果此时用户还是选择了其他的那就弹出提示……这个和这个图片并不一样是否继续合并」
+>
+> 「就是封面相同的专辑假设他有好几个这种的就用随机颜色圈出每一批然后选择其中一批其他圈就消失」
+
+- **初始方案被订正**：起初打算开关打开就直接列出「可对齐」计划、绿框 + 自动多数合并按钮。用户随后把交互改成：**按原始封面分批、每批随机颜色；选第一张后其他颜色的框消失，和它原始封面相同的同名专辑改套红框；手选两张以上再合并；勾没有红框的专辑先警告**。实现按最终交互。
+- **「原始封面」= 封面库的 `original`**（封面编辑器「真·原始封面」：第一次打开该文件时保存的那张），不是音频现在携带的封面。用户确认：「是的就是原始封面」。
+
+### 只读基线（已实测）
+
+- 真实工作区 `C:\Users\ptfm\Downloads\ncm-studio-data`（`config.json` 的 `workspace`）与曲库 `D:\ncm-music` 只做只读检查：读到 249 个可读 FLAC/MP3，**3 组「专辑名相同但专辑编号不同」**（曲目数分别 62:1、7:2、5:1）；封面库 35 个带 `meta.json` 的目录，22 个 `original` 能对上现存文件；3 组的 original 记录都不完整（分别 1/63、0/9、2/6）。
+- 若拿当前封面判断，这 3 组当前封面在组内全部相同、都会被并；**只认 original 时只有 1 组（5:1）两边都有记录且一致，可自动判定**。这印证了「没记录不猜、当前封面不算证据」；UI 必须把「没记录/记录不一致」明确告诉用户，并允许警告后的强制合并。
+- 本会话没有改动 `D:\ncm-music`，也没有在真实库执行合并；它只是只读统计。
+
+### 实现（已落盘）
+
+| 文件 | 改动 |
+| --- | --- |
+| `internal/cover/library.go` | 新增 `Store.OriginalForAudio(hash)`：按音频指纹只读 `meta.json` 的 `original`，**不创建目录/库**。`Library(hash)` 保持编辑入口的创建行为 |
+| `internal/tag/album.go` | 新增 `AlbumMembership` 与 `SetAlbumMembership`：一次 `SetEntries` 把来源文件改到目标发行版。FLAC/MP3 都覆盖：`ALBUMARTIST`/`TPE2`、`ALBUM`/`TALB`、日期（FLAC 同时清 `YEAR`，MP3 清 `TDRC`）、`DISCNUMBER`/`TPOS`、`TRACKNUMBER`/`TRCK`、`LABEL`/`TPUB`、`NETEASE_ALBUM_ID`；目标未知的零/空值保留旧值；`ARTIST`、标题、MusicID、歌词、封面、音频不动。幂等 |
+| `internal/web/albums.go` + `server.go` | `GET /api/albums?...&coverAlign=1`：只对「同名多编号」的组，按文件指纹读 `original`，汇总 `originalCover`（唯一 digest）、`originalCoverPath`、`originalCoverCount`、`originalCoverConflict`；正常扫描（不带参数）不哈希、无新增字段。`POST /api/albums/cover-align`：同名多编号手选合并 |
+| `internal/web/static/index.html` | 独立 checkbox + 选择/清空/合并所选；按「专辑名 trim+lower 相同 + 非空 original digest 相同」分批随机调色；首勾后其它颜色消失+同批红框；无红框选择 `askConfirm`；合并确认；结果写进 `#albumResult` |
+| `internal/web/static/i18n.json` | 新增 25 个 key × 5 语言（`albums.cover*`），全表 679 key/语言 |
+| `README.md` / `README.zh.md` / `DEVELOPMENT.md` | 顶部功能、专辑页说明、新「按原始封面强制对齐」小节；开发不变量 |
+| `packaging/release-notes.sh` | 「这一版」换成 v1.7.11，原 v1.7.10 保留为上一版 |
+
+**服务端规则（`handleAlbumCoverAlign`）**：
+
+- 请求 `{dir, recursive, albumIds[按选择顺序], force}`；至少 2 个不同 id；它们必须同名（trim+lower，非空），否则 400；任一 id 已不在扫描结果也 400。
+- 重新计算每个所选 id 的 original 证据。`force=false` 时，第一个与任一其它 id 的 digest 必须都非空且相等，否则 **409，且不写任何文件**。`force=true` 仅由页面在用户确认过警告后发送。
+- 目标 = 所选里 `tracks` 最多的 id（并列取选择顺序第一个）；其余为 sources。目标自己的文件不重写。目录 `album.artists` 为空/取不到目录 → 整个结果带 `error`，来源不动。
+- 来源文件逐个 `SetAlbumMembership`：`Album=目标组文件里的多数拼写`（不用目录名，避免合并后与多数文件拼写不一致）、`Artist=目标目录 album.artists`、`Year/Label=目标目录`、`Track/Disc` 仅当 `album.Tracks[musicID]` 存在时写入（用户库里那个少数文件不在目标曲目表里，因此保留旧曲序/碟号）。写入走 `acquireWrite` 信号量。
+- **`OriginalForAudio` 只读**：`Store.Library` 会为每个查过的指纹建目录；扫描绝不能用它。
+
+**页面规则**：
+
+- 开关是 `localStorage` 的 `albumCoverAlign`（`saveUI`），默认关、每个浏览器记住；打开才发 `coverAlign=1` 的扫描。关掉恢复原列表（不显示勾选框/彩框/工具），「全部统一」不受影响。只有「同名多编号」的专辑有勾选框与封面记录 chip（有记录 / 无记录 / 记录不一致）。
+- 批次 = 同名 + 同一非空 `originalCover` 且至少 2 个 id；每批从**无红色**调色板随机取一色（`--album-frame`）。初次扫描 2 批 → 同批同色、不同批不同色；单 id 批次、无记录、`originalCoverConflict` 不配色。
+- 首次勾选成为 anchor：页面不再显示任何 `album-frame`；`coverSame(anchor,g)` 的行（含 anchor）加 `.album-same` 红框。其它同名行仍可选但无红框；勾它们先 `askConfirm`（标题「原始封面不同」，正文分「图片不一样」/「没有可用记录或记录不一致」两种，`danger:true`，确认按钮「仍要合并」）。取消 → 取消勾选、红框不变；确认 → 选中、`coverForce=true`。`refreshAlbumCoverForce` 每次按 anchor 重算（退掉有问题的可选可撤销强制标记）。清空/取消选择颜色回来。
+- 至少 2 张才显示「合并所选」；摘要实时算目标（`tracks` 最多，并列先选）与来源；最终确认 `askConfirm` 写清目标、来源 id、首数、改哪些字段；有强制来源时正文追加「注意：你选择了原始封面不同（或没有记录）的专辑……强制合并」，按钮 danger。提交 `force`；成功后清选择、重扫。
+
+### 验证（已实测）
+
+- `gofmt -l .` 无输出；`go vet ./...` 无输出。
+- `go test -tags "with_quic with_utls" -count=1 ./...`：**全部 12 个包 ok**（`internal/cover` 2.777s、`internal/tag` 7.788s、`internal/web` 7.388s；其余 9 个包也全 ok，耗时见当次终端输出）。
+  - 新增 `TestOriginalForAudioReadsWithoutCreatingALibrary`：original 可读、重启后仍在、只有 history 时无 original、未知指纹不创建目录。
+  - 新增 `TestSetAlbumMembershipMovesTheReleaseInOneRewrite` / `LeavesUnknownFieldsAlone` / `RefusesInvalidMoves`：FLAC+MP3 都过；字段、替代拼写清理、幂等、未知值保留、音频指纹不变、cover/lyrics/ARTIST 保留。
+  - 新增 `TestAlbumCoverAlignMergesOnlyByRecordedOriginalCover`：10 个文件、4 个目标/来源组；断言 scan 只回 original（当前封面与 original 不同也不影响）、扫描不新建封面目录（8 个记录）、选择序 `[910008,910002,910001]` 仍以多数 910001 为目标且移 2 首、来源文件字段/曲序（含不在目标曲目表时保留旧值）、目标字节未动、原封面不同的 409 + force 成功、无 original 的 409 + force 成功、同名但不同名 400、并列取先选（910007）、重扫 910001 变 5 首且 910002/910008 消失。
+- 静态：`bun tools/check-static.cjs` → UI 引用 625 key、5 语言全有、679 key/语言、15 项 path helper 全过；`bun tools/check-workflows.cjs` → 通过；`bun build` 抽出脚本 → 226.41 KB 成功；`bash -n packaging/release-notes.sh` → exit 0。
+- **Playwright 端到端**（Chrome Beta headless、locale zh-CN、v1.7.11 带 `with_quic with_utls` 的真实二进制、临时 config/workspace/曲库，合成 6 个 FLAC / 5 个同 id）：`.tmp_e2e` 测试脚本全部断言通过、无 console/page error。实际点过的路径：
+  1. 开关关 → `#albumCoverTools` 隐藏、无彩框、无勾选框；
+  2. 开 → 4 个 `.album-frame`：A 批 2 行同色、B 批 2 行同色且与 A 不同（本次运行 A `#4338CA`、B `#0891B2`，每扫描随机）；C 单 id 无框；5 个复选框；
+  3. 勾 157091789 → `.album-same` 2 行、`.album-frame` 0；摘要文案出现；合并按钮仍隐藏；
+  4. 勾不同 original 的 999999902 → 弹窗「原始封面不同」+ 两个 id 正文；取消 → 仍未勾、红框仍 2；再次勾 → 确认「仍要合并」→ 变已选、无红框、`已选 2 张`、合并按钮出现；
+  5. 清空 → 4 个彩框恢复、无红框；勾 157091789 再勾 157091746 → 不再弹窗、合并按钮出现；点「合并所选」→ 确认框无强制字样；确认 → 结果 `已并入 1 首，已在目标 0 首，失败 0 首`；重扫后来源行消失、目标行 2→3 首、仅 B 批仍彩色；
+  6. 再勾 157091789 + 不同 original 的 999999902 → 警告确认 → 合并确认正文含「强制合并」→ 确认 → 来源行消失、目标行 3→4 首、目标行出现 `原始封面记录不一致` chip（如实反映强制合并后的证据冲突）；
+  7. 关开关 → 工具隐藏、无 `.album-frame/.album-same`。
+  - 截图（测试夹具是合成的，不是用户曲库）：`docs/v1.7.11-cover-batches.png`（两批随机彩框）、`docs/v1.7.11-cover-warning.png`（「原始封面不同」确认框）、`docs/v1.7.11-after-merge.png`（强制合并后：目标 4 首 + 记录不一致 chip、结果行、toast）。
+- 真实网易云公开专辑接口在这一步被实际二进制调用成功（查到目标专辑并写回），不是只靠 stub。
+
+### 坑（都实际踩到）
+
+| # | 症状 | 根因 | 修法 | 防复发 |
+| --- | --- | --- | --- | --- |
+| 1 | 只读检查真实工作区后 `covers/` 从 35 个带 meta 的目录变成 257 个，其中 222 个是空目录 | 检查脚本调了 `cover.Store.Library(hash)`，它按设计 `MkdirAll`（编辑入口） | 已删除这 222 个**确认为本次建的空目录**（无 meta、无文件），恢复 35；实现里新增只读 `OriginalForAudio`，扫描只用它 | `TestOriginalForAudioReadsWithoutCreatingALibrary` 断言无目录；`TestAlbumCoverAlign…` 断言扫描后 cover 目录数仍为 8（记录数） |
+| 2 | E2E 第一次截图：还没勾任何专辑，A 批就显示红框；和「选中后同批红框」混淆 | 随机调色板含 `#B91C1C`（红） | 调色板去掉所有红色（改为 10 个非红色；fallback hue 限定 60–300），红色只留给 `.album-same` | E2E 重跑；截图 `v1.7.11-cover-batches.png` 确认初始着色与红色区分 |
+| 3 | 测试夹具里 `t2.flac` 和 `u1.flac` 拿到同一 original（本应一个有一个无） | 测试的 `writeAlbumFixture` 用**文件名 rune 和**作音频种子，`t2` 与 `u1` 和相同 → 同音频指纹 → 同一个封面库条目 | 夹具改名 `z1.flac` 避开碰撞 | 真实音频指纹来自内容，不适用；测试保留显式注释 |
+| 4 | 设计上差点直接自动「绿框 + 合并」 | 用户后来明确要手选、随机分批色、首勾后其它框消失、不同封面先问 | 改为交互式选择 + 服务端 `force` 复验；多次需求都记录在本节 | 回归里的 E2E 逐条断言这些交互 |
+
+### 遗留 / 待真机
+
+- **未在用户真实曲库执行合并**：只做了只读统计，没有点真实合并（用户自己决定装新版后用）。真实库首次开启开关时，预计只对同名多编号的候选组做指纹读取（推断：用户库约 78 个文件；没有记录耗时），更大曲库的扫描耗时未测。
+- 五语言新增文案由本会话撰写，静态 key 全覆盖；非中英文案的母语校对是**待人工**。
+- 强制合并后同一目标组可能既有 A 的 original 又有 B 的 original → 下次扫描显示「原始封面记录不一致」、不再自动配色；这是如实反映证据冲突，是否要在 UI 里提供「清理冲突记录」本轮未做（没有原始封面改写入口）——**待用户决定**。
+- Chrome 端到端用的是本机 Chrome Beta headless，不是用户实际浏览器；真实浏览器 Ctrl+Shift+R 强刷与安装包升级路径待发版后用户确认。
 
 ## v1.7.10 · 修复 IP 池启动失败（发布构建缺 `with_utls`）· 2026-12-23 晚
 

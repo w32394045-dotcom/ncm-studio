@@ -263,6 +263,32 @@ node tools/check-static.cjs
   块，所以不会碰封面和非文本帧。`AudioInfo.AlbumArtist` 是 `Inspect` 读回的当前值，
   `/api/albums` 只按 `AudioInfo.AlbumID` 分组并统计 `ALBUMARTIST` 的不同取值；没有专辑
   号的算 orphan、不改，目录查不到或 `album.artists` 为空时整张不动并给出原因。
+- **按原始封面强制对齐同名专辑：只认封面库的 `original`，绝不认音频当前封面。** 网易云会
+  把同一张专辑收录成多个同名 id，所以专辑页有独立开关（`localStorage` 的
+  `albumCoverAlign`，默认关），`GET /api/albums?...&coverAlign=1` 才会对「同名多 id」的组
+  按 `tag.AudioFingerprint` 查封面库。读取必须走 `cover.Store.OriginalForAudio`（只读
+  `meta.json`，不创建目录）；用 `Store.Library` 会给文件夹里每个没打开过的文件建空目录，
+  这是实测踩过的坑。每个组汇总**本组文件记录过的 original**：只有一个 digest 才算已知，
+  多个 digest 记 `originalCoverConflict` 且不参与配色，空表示没有记录（不拿当前封面猜）。
+  页面把「同专辑名 + 同一个非空 digest」且 ≥2 个 id 的批次套上**同一种随机颜色**（调色板
+  不含红色，红色专门留给选中后的那一批）；首次勾选后其他颜色的框全部消失，只有和第一张
+  原始封面相同的同名组（含它自己）套红框。仍去勾没有红框的，先 `askConfirm` 警告「图片
+  不是同一张 / 没有记录无法确认」，确认后才加入，`coverForce` 随选择重新计算（退选可以
+  撤回）。`albumPickable` 只允许同名多 id 内的专辑；不同名在页面被禁用、服务端也 400。
+- **合并的规则在 `handleAlbumCoverAlign`，写标签在 `tag.SetAlbumMembership`。** 目标是所选
+  里 `tracks` 最多的 id（并列取先选的）；`POST /api/albums/cover-align` 收选择顺序的
+  `albumIds`。`force` 为假时服务端重算每个所选 id 的 original 证据：任何一个为空或与第一
+  个不同即 **409 且不写**（页面只有确认过警告才发 `force:true`）。来源 id 的每个文件一次
+  `SetEntries` 重写：`ALBUMARTIST`/`TPE2` 换成目标专辑目录的 `album.artists`；`ALBUM` 用
+  目标**文件里的多数拼写**（不是目录名，否则合并后反而和多数文件不同名）；`DATE`/`TYER`
+  （同时清掉 `YEAR`/`TDRC` 旧拼写）、`DISCNUMBER`/`TPOS`、`TRACKNUMBER`/`TRCK`、
+  `LABEL`/`TPUB` 和 `NETEASE_ALBUM_ID` 按目标目录资料替换；只有目标 `album.Tracks` 里
+  有该 `musicID` 时才改写曲序/碟号，否则保留旧值；零/空值一律不动。**当前封面、
+  歌词、音频、每首自己的 `ARTIST` 都不动**，目标自己的文件也不重写。测试：
+  `TestAlbumCoverAlignMergesOnlyByRecordedOriginalCover`（真实服务：原封面、当前封面干扰、
+  多数/并列、强制 409、同名限制、来源文件曲序、封面/音频保留）、`TestSetAlbumMembership*`、
+  `TestOriginalForAudioReadsWithoutCreatingALibrary`；并用 Playwright 对实际二进制跑过
+  开关 → 配色 → 第一张红框 → 警告/取消/确认 → 清空 → 正常合并 → 强制合并 → 重扫的全流程。
 - **「IP 池」（`internal/ippool`）是嵌进主程序的 sing-box，不是系统代理。** `main.go` 把
   `ippool.New(<workspace>/ippool.json)` 建在 `lyricCaches` 旁边；`lyricCaches.forWorkspace`
   给每个 client 装上同一个 `ipPool.Transport()`（稳定的 `*Rotator`），封面下载三处

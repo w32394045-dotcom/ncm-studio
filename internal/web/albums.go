@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"ncm-studio/internal/cover"
 	"ncm-studio/internal/tag"
 )
 
@@ -49,6 +50,23 @@ type albumGroup struct {
 	// artist, or none of them has one. A one-track release cannot be split
 	// and is not flagged.
 	NeedsFix bool `json:"needsFix"`
+
+	// The fields below are filled only when the scan asks for cover alignment
+	// (coverAlign=1), and only for albums whose name occurs under more than
+	// one album id.
+	//
+	// OriginalCover is the digest of the artwork the cover library recorded
+	// for this album's files the first time it saw them (the "true original");
+	// it is never the picture the audio carries now. It is present only when
+	// every recorded original of the album agrees on one picture.
+	OriginalCover     string `json:"originalCover,omitempty"`
+	OriginalCoverPath string `json:"originalCoverPath,omitempty"`
+	// OriginalCoverCount is how many files of the album have an original
+	// recorded; the rest simply contribute no evidence either way.
+	OriginalCoverCount int `json:"originalCoverCount,omitempty"`
+	// OriginalCoverConflict is true when the recorded originals disagree
+	// among themselves. Such an album is not treated as matching anything.
+	OriginalCoverConflict bool `json:"originalCoverConflict,omitempty"`
 }
 
 // albumScan is what GET /api/albums answers.
@@ -59,6 +77,9 @@ type albumScan struct {
 	Orphans    int `json:"orphans"`
 	Unreadable int `json:"unreadable"`
 	Total      int `json:"total"`
+	// CoverAlign is true when the original-cover evidence was gathered for
+	// this scan.
+	CoverAlign bool `json:"coverAlign,omitempty"`
 }
 
 // albumFixResult is what happened to one album in a repair run.
@@ -184,10 +205,16 @@ func (s *Server) handleAlbums(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(dir) == "" {
 		dir = s.store.Config().Output
 	}
-	scan, _, err := scanAlbums(dir, r.URL.Query().Get("recursive") == "1")
+	scan, byID, err := scanAlbums(dir, r.URL.Query().Get("recursive") == "1")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "%v", err)
 		return
+	}
+	if r.URL.Query().Get("coverAlign") == "1" {
+		if err := s.attachOriginalCovers(scan, byID); err != nil {
+			writeError(w, http.StatusInternalServerError, "read the cover library: %v", err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, scan)
 }
@@ -304,5 +331,299 @@ func (s *Server) handleAlbumUnify(w http.ResponseWriter, r *http.Request) {
 		resp.Failed += res.Failed
 		resp.Results = append(resp.Results, res)
 	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// albumNameKey is how two album names are compared when looking for "the same
+// name under several album ids". Case and surrounding space are the two things
+// that differ without naming a different album; a blank name never groups.
+func albumNameKey(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
+// albumCoverEvidence is the original artwork the cover library remembers for
+// the files under one album id. Digest is empty when there is no usable
+// single picture: either nothing was recorded, or the recorded originals
+// disagree (Conflict).
+type albumCoverEvidence struct {
+	Digest   string
+	Path     string
+	Files    int
+	Conflict bool
+}
+
+// originalCoverEvidence reads the true-original entries for the files of one
+// album. It only looks at the cover library's "original" slot — the artwork
+// captured the first time this tool saw each track, not what the audio
+// currently carries. A track without an original contributes no evidence; it
+// is not guessed at from its current picture.
+func originalCoverEvidence(st *cover.Store, files []albumFile) albumCoverEvidence {
+	var ev albumCoverEvidence
+	reps := make(map[string]string)
+	for _, f := range files {
+		hash, err := tag.AudioFingerprint(f.path)
+		if err != nil {
+			continue
+		}
+		entry, ok := st.OriginalForAudio(hash)
+		if !ok || entry.Digest == "" {
+			continue
+		}
+		ev.Files++
+		if _, seen := reps[entry.Digest]; !seen {
+			reps[entry.Digest] = f.path
+		}
+	}
+	switch len(reps) {
+	case 0:
+	case 1:
+		for digest, path := range reps {
+			ev.Digest, ev.Path = digest, path
+		}
+	default:
+		ev.Conflict = true
+	}
+	return ev
+}
+
+// attachOriginalCovers fills the original-cover fields of every album that
+// shares its name with another album id. Fingerprinting is the expensive part
+// and this is opt-in: only names that actually collide are read, and only
+// when the page asked for cover alignment.
+func (s *Server) attachOriginalCovers(scan *albumScan, byID map[int64][]albumFile) error {
+	counts := make(map[string]int)
+	for _, g := range scan.Albums {
+		if k := albumNameKey(g.Album); k != "" {
+			counts[k]++
+		}
+	}
+	st, err := s.coverStore()
+	if err != nil {
+		return err
+	}
+	for i := range scan.Albums {
+		g := &scan.Albums[i]
+		k := albumNameKey(g.Album)
+		if k == "" || counts[k] < 2 {
+			continue
+		}
+		ev := originalCoverEvidence(st, byID[g.AlbumID])
+		g.OriginalCover = ev.Digest
+		g.OriginalCoverPath = ev.Path
+		g.OriginalCoverCount = ev.Files
+		g.OriginalCoverConflict = ev.Conflict
+	}
+	scan.CoverAlign = true
+	return nil
+}
+
+// albumCoverMergeRequest is the body of POST /api/albums/cover-align.
+//
+// AlbumIDs are the albums the user selected, in selection order. They must
+// all carry the same album name; the first is the picture every later pick
+// was compared with by the page. At least two are required.
+type albumCoverMergeRequest struct {
+	Dir       string  `json:"dir"`
+	Recursive bool    `json:"recursive"`
+	AlbumIDs  []int64 `json:"albumIds"`
+	// Force accepts a selection whose recorded original covers are not all
+	// the same. The page sends it only after the user confirmed the warning
+	// that the pictures differ (or that no original was recorded).
+	Force bool `json:"force,omitempty"`
+}
+
+// albumCoverMergeResult is what one selected set did: the target the others
+// were moved onto and how many files were rewritten.
+type albumCoverMergeResult struct {
+	Album        string   `json:"album"`
+	TargetID     int64    `json:"targetId"`
+	TargetTracks int      `json:"targetTracks"`
+	Sources      []int64  `json:"sources"`
+	Artist       string   `json:"artist,omitempty"`
+	Changed      int      `json:"changed"`
+	Already      int      `json:"already"`
+	Failed       int      `json:"failed"`
+	Errors       []string `json:"errors,omitempty"`
+	Error        string   `json:"error,omitempty"`
+}
+
+type albumCoverMergeResponse struct {
+	Results []albumCoverMergeResult `json:"results"`
+	Changed int                     `json:"changed"`
+	Already int                     `json:"already"`
+	Failed  int                     `json:"failed"`
+}
+
+// handleAlbumCoverAlign moves the selected minority album ids onto the one
+// with the most files (ties go to the album selected first).
+//
+// The cover is evidence for a choice the user made, not a trigger of its own:
+// the selected ids must share one album name, and unless Force says otherwise
+// their recorded original covers must all be the same picture. Every file of a
+// source id is then moved to the target release in one tag-only rewrite:
+// album id, album artist, album name, year, label and — when the catalogue
+// lists this song on the target — track and disc. The target's own files are
+// not touched here. Audio, lyrics, artwork and the track's own ARTIST list
+// are carried through untouched.
+func (s *Server) handleAlbumCoverAlign(w http.ResponseWriter, r *http.Request) {
+	var req albumCoverMergeRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad request: %v", err)
+		return
+	}
+	if strings.TrimSpace(req.Dir) == "" {
+		req.Dir = s.store.Config().Output
+	}
+	var ids []int64
+	seen := make(map[int64]bool)
+	for _, id := range req.AlbumIDs {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) < 2 {
+		writeError(w, http.StatusBadRequest, "select at least two albums to merge")
+		return
+	}
+
+	scan, byID, err := scanAlbums(req.Dir, req.Recursive)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	groups := make(map[int64]*albumGroup, len(scan.Albums))
+	for i := range scan.Albums {
+		groups[scan.Albums[i].AlbumID] = &scan.Albums[i]
+	}
+	nameKey := ""
+	for i, id := range ids {
+		g, ok := groups[id]
+		if !ok || len(byID[id]) == 0 {
+			writeError(w, http.StatusBadRequest, "album %d no longer has files under this folder", id)
+			return
+		}
+		k := albumNameKey(g.Album)
+		if k == "" {
+			writeError(w, http.StatusBadRequest, "album %d has no album name to align by", id)
+			return
+		}
+		if i == 0 {
+			nameKey = k
+		} else if k != nameKey {
+			writeError(w, http.StatusBadRequest, "the selected albums do not share one album name")
+			return
+		}
+	}
+
+	st, err := s.coverStore()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "read the cover library: %v", err)
+		return
+	}
+	evidence := make(map[int64]albumCoverEvidence, len(ids))
+	for _, id := range ids {
+		evidence[id] = originalCoverEvidence(st, byID[id])
+	}
+	if !req.Force {
+		anchor := evidence[ids[0]]
+		for _, id := range ids[1:] {
+			ev := evidence[id]
+			if anchor.Digest == "" || ev.Digest == "" || ev.Digest != anchor.Digest {
+				writeError(w, http.StatusConflict,
+					"the recorded original covers of these albums are not all the same; confirm to merge anyway")
+				return
+			}
+		}
+	}
+
+	// Majority: the album id with the most files. A tie keeps the album that
+	// was selected first.
+	target := ids[0]
+	for _, id := range ids[1:] {
+		if len(byID[id]) > len(byID[target]) {
+			target = id
+		}
+	}
+	sources := make([]int64, 0, len(ids)-1)
+	for _, id := range ids {
+		if id != target {
+			sources = append(sources, id)
+		}
+	}
+
+	resp := albumCoverMergeResponse{Results: []albumCoverMergeResult{}}
+	res := albumCoverMergeResult{
+		Album:        groups[target].Album,
+		TargetID:     target,
+		TargetTracks: len(byID[target]),
+		Sources:      sources,
+	}
+	fail := func(msg string) {
+		res.Error = msg
+		resp.Results = append(resp.Results, res)
+		writeJSON(w, http.StatusOK, resp)
+	}
+
+	client := s.lyricClient()
+	if client == nil {
+		fail("no catalogue client is available; nothing was written")
+		return
+	}
+	ctx := context.WithoutCancel(r.Context())
+	album, err := client.Album(ctx, target)
+	if err != nil {
+		fail(fmt.Sprintf("asking the catalogue about album %d failed: %v", target, err))
+		return
+	}
+	if album == nil {
+		fail(fmt.Sprintf("the catalogue has no album with id %d", target))
+		return
+	}
+	artist := album.ArtistText()
+	if artist == "" {
+		fail("the catalogue names no album-level artist for this release; left unchanged")
+		return
+	}
+	res.Artist = artist
+
+	targetName := groups[target].Album
+	for _, sourceID := range sources {
+		for _, f := range byID[sourceID] {
+			var track, disc int
+			if t, ok := album.Tracks[f.musicID]; ok {
+				track, disc = t.No, t.Disc
+			}
+			membership := tag.AlbumMembership{
+				AlbumID: target,
+				Artist:  artist,
+				Album:   targetName,
+				Year:    album.Year,
+				Label:   album.Label,
+				Track:   track,
+				Disc:    disc,
+			}
+			release, ok := s.acquireWrite(r)
+			if !ok {
+				return
+			}
+			changed, err := tag.SetAlbumMembership(f.path, membership)
+			release()
+			if err != nil {
+				res.Failed++
+				res.Errors = append(res.Errors, filepath.Base(f.path)+": "+err.Error())
+				continue
+			}
+			if changed {
+				res.Changed++
+			} else {
+				res.Already++
+			}
+		}
+	}
+	resp.Changed += res.Changed
+	resp.Already += res.Already
+	resp.Failed += res.Failed
+	resp.Results = append(resp.Results, res)
 	writeJSON(w, http.StatusOK, resp)
 }

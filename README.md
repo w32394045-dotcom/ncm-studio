@@ -22,6 +22,9 @@ playable — all from your own machine.
   original is remembered before any batch write.
 - **Albums** — group by the album id the files carry and unify `ALBUMARTIST` to the release's own
   credit, so a player stops drawing one album as several cards. Track-level `ARTIST` is left alone.
+  When one album name carries several NetEase ids, an independent **original-cover** switch groups
+  same-cover ids in random-colour frames, lets you pick a batch and merge the minority into the
+  majority — opt-in separately because a cover match can be wrong.
 - **Advanced edit** — every tag of a file as an editable key/value list, saved exactly as typed
   (its own tab, also reachable from the cover editor).
 - **IP pool** — import your own proxy subscription; the embedded sing-box carries this app's
@@ -229,7 +232,9 @@ Twelve tabs:
 - **Albums** — groups the files by the NetEase album id they carry and shows why a player draws
   several cards for one release: the distinct `ALBUMARTIST` values on its files. "Unify this
   album" / "Unify all" writes the catalogue's album-level artist to every track of the release
-  (see "One album shown as several cards").
+  (see "One album shown as several cards"). An independent **original-cover** switch also frames
+  batches of same-name ids whose recorded original covers match, lets you tick a batch and merge
+  the minority into the majority (see "Force-aligning same-name albums by the original cover").
 - **Advanced edit** — every tag of a file as editable "key — value" rows (see "Advanced edit
   mode"); the same editor is also reachable from inside the cover editor.
 - **IP pool** — import a proxy subscription and let the embedded sing-box carry all of this
@@ -519,6 +524,36 @@ What the repair does and does not touch:
 
 Because this is a change to tags the user owns, the page asks once before writing and shows, per
 album, how many files were rewritten, how many already matched, and any file that failed.
+
+## Force-aligning same-name albums by the original cover
+
+NetEase sometimes files one release under several album ids that all carry the same name.
+"Unify" works inside one id and cannot see that two ids are the same release. The Albums tab has
+a separate, off-by-default switch for that: **Force-align same-name albums by original cover**.
+
+- **Original means the first-time cover.** The comparison uses the artwork saved the first time
+  this tool saw each file (`cover.KindOriginal`, the "true original" in the cover editor), never
+  the picture the audio currently carries. A file with no recorded original contributes no
+  evidence; nothing is guessed from its current cover.
+- **Coloured batches.** With the switch on, the scan also reports each same-name album id's
+  recorded original-cover digest. Albums sharing a name and a non-empty digest with at least one
+  other id are drawn in one randomly chosen frame colour per batch. Different batches get
+  different colours; albums with no usable record, or whose files' originals disagree, get no
+  colour. Only ids whose name occurs more than once are selectable.
+- **Pick the first: only its batch stays.** Once one album is ticked, every other colour
+  disappears and the chosen batch (same name, same original cover, the ticked one included) is
+  framed in red. Tick the rest of that batch and press "Merge selected". Ticking an album without
+  a red frame first asks: the original cover is not the same picture, or no record exists to
+  confirm it. Cancel keeps it unselected; "Merge anyway" accepts it, and the final merge
+  confirmation repeats the warning.
+- **Minority moves into majority.** The selected album with the most files keeps its id; ties
+  keep the album picked first. Each file of the other ids is rewritten once: album id, album
+  artist, album name, year, disc, track number (only when the target's catalogue entry lists the
+  song) and label come from the target release's NetEase entry. Audio, lyrics, the current cover
+  and each track's own `ARTIST` are untouched. Ids with different names are refused; without the
+  page's confirmation a differing or unknown original cover also gets HTTP 409 from the server
+  and nothing is written. Reading originals never creates a cover record for a track that has
+  none.
 
 ## IP pool: rotating egress IPs inside the app
 

@@ -180,3 +180,167 @@ func TestSetAlbumCreditRefusesAnEmptyArtist(t *testing.T) {
 		t.Error("a refused call rewrote the file")
 	}
 }
+
+// Moving a track onto another release replaces the fields that follow from
+// that move in a single rewrite, in both containers: the album id, the album
+// artist, the album name, year, label, track and disc. The track's own
+// identity, its lyrics, its artwork and every byte of audio stay; a second
+// call changes nothing.
+func TestSetAlbumMembershipMovesTheReleaseInOneRewrite(t *testing.T) {
+	audio := audioPayload()
+	cover := bytes.Repeat([]byte("COVER"), 200)
+
+	for name, build := range fixtures() {
+		t.Run(name, func(t *testing.T) {
+			path := build(t, &Tags{
+				Title:       "A Song",
+				Artists:     []string{"Soloist", "Orchestra"},
+				AlbumArtist: "Old Album Artist",
+				Album:       "Old Album",
+				Year:        2001,
+				Track:       9,
+				Disc:        2,
+				Label:       "Old Label",
+				Lyrics:      "[00:00.00] keep these words",
+				Cover:       cover,
+				CoverMIME:   "image/jpeg",
+				MusicID:     555,
+				AlbumID:     111,
+			}, audio)
+			before, err := AudioFingerprint(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			was, err := Inspect(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			changed, err := SetAlbumMembership(path, AlbumMembership{
+				AlbumID: 777,
+				Artist:  "New Album Artist",
+				Album:   "New Album",
+				Year:    2024,
+				Label:   "New Label",
+				Track:   3,
+				Disc:    1,
+			})
+			if err != nil {
+				t.Fatalf("SetAlbumMembership: %v", err)
+			}
+			if !changed {
+				t.Fatal("changed = false, want true")
+			}
+
+			info, err := Inspect(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.AlbumID != 777 || info.AlbumArtist != "New Album Artist" || info.Album != "New Album" ||
+				info.Year != 2024 || info.Label != "New Label" || info.Track != 3 || info.Disc != 1 {
+				t.Errorf("release fields = id %d, artist %q, album %q, year %d, label %q, track %d, disc %d",
+					info.AlbumID, info.AlbumArtist, info.Album, info.Year, info.Label, info.Track, info.Disc)
+			}
+			if info.Title != was.Title || info.MusicID != was.MusicID || info.Format != was.Format {
+				t.Errorf("track identity changed: %+v, was %+v", info, was)
+			}
+			if strings.Join(info.Artists, "|") != strings.Join(was.Artists, "|") {
+				t.Errorf("track Artists = %q, want %q untouched", info.Artists, was.Artists)
+			}
+			if info.Lyrics.Merged != was.Lyrics.Merged {
+				t.Errorf("lyrics = %q, want %q untouched", info.Lyrics.Merged, was.Lyrics.Merged)
+			}
+			if !info.HasCover {
+				t.Error("the cover was lost")
+			}
+			after, err := AudioFingerprint(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if before != after {
+				t.Error("audio fingerprint changed")
+			}
+
+			_, entries, err := Entries(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys := map[string]string{"ALBUMARTIST": "New Album Artist", "ALBUM": "New Album", "DATE": "2024",
+				"LABEL": "New Label", "NETEASE_ALBUM_ID": "777"}
+			if info.Format == FormatMP3 {
+				keys = map[string]string{frameAlbumArtist: "New Album Artist", frameAlbum: "New Album", frameYear: "2024",
+					framePublisher: "New Label", "NETEASE_ALBUM_ID": "777"}
+			}
+			for key, want := range keys {
+				if n := countKey(entries, key); n != 1 {
+					t.Errorf("%s entries = %d, want exactly 1", key, n)
+				}
+				if got := valueOf(entries, key); got != want {
+					t.Errorf("%s = %q, want %q", key, got, want)
+				}
+			}
+			// The alternative spellings of a replaced field must not survive
+			// beside the canonical one.
+			old := []string{"YEAR", "TRACK", "ORGANIZATION"}
+			if info.Format == FormatMP3 {
+				old = []string{frameRecordingTime}
+			}
+			for _, key := range old {
+				if n := countKey(entries, key); n != 0 {
+					t.Errorf("stale %s entries = %d, want 0", key, n)
+				}
+			}
+
+			// The same values a second time are a no-op.
+			changed, err = SetAlbumMembership(path, AlbumMembership{
+				AlbumID: 777, Artist: "New Album Artist", Album: "New Album",
+				Year: 2024, Label: "New Label", Track: 3, Disc: 1,
+			})
+			if err != nil || changed {
+				t.Errorf("second call changed=%v err=%v, want false, nil", changed, err)
+			}
+		})
+	}
+}
+
+// A value the caller does not know is left alone, never cleared; only the id
+// and album artist are required for a move.
+func TestSetAlbumMembershipLeavesUnknownFieldsAlone(t *testing.T) {
+	for name, build := range fixtures() {
+		t.Run(name, func(t *testing.T) {
+			path := build(t, &Tags{
+				Title: "T", Artists: []string{"A"}, AlbumArtist: "Old", Album: "Keep Me",
+				Year: 1999, Track: 4, Disc: 2, Label: "Keep Label", AlbumID: 111,
+			}, audioPayload())
+			changed, err := SetAlbumMembership(path, AlbumMembership{AlbumID: 222, Artist: "New"})
+			if err != nil || !changed {
+				t.Fatalf("changed=%v err=%v, want true, nil", changed, err)
+			}
+			info, err := Inspect(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.AlbumID != 222 || info.AlbumArtist != "New" {
+				t.Errorf("id/artist = %d/%q, want 222/New", info.AlbumID, info.AlbumArtist)
+			}
+			if info.Album != "Keep Me" || info.Year != 1999 || info.Track != 4 || info.Disc != 2 || info.Label != "Keep Label" {
+				t.Errorf("fields the caller did not know were changed: %+v", info)
+			}
+		})
+	}
+}
+
+func TestSetAlbumMembershipRefusesInvalidMoves(t *testing.T) {
+	path := flacFixture(t, &Tags{Title: "T", AlbumArtist: "Old", AlbumID: 111}, audioPayload())
+	before, _ := AudioFingerprint(path)
+	if changed, err := SetAlbumMembership(path, AlbumMembership{AlbumID: 0, Artist: "X"}); err != ErrNoAlbumID || changed {
+		t.Errorf("no album id: changed=%v err=%v, want false, ErrNoAlbumID", changed, err)
+	}
+	if changed, err := SetAlbumMembership(path, AlbumMembership{AlbumID: 222, Artist: "   "}); err != ErrNoAlbumArtist || changed {
+		t.Errorf("empty artist: changed=%v err=%v, want false, ErrNoAlbumArtist", changed, err)
+	}
+	after, _ := AudioFingerprint(path)
+	if before != after {
+		t.Error("a refused call rewrote the file")
+	}
+}

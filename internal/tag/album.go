@@ -30,6 +30,9 @@ type AlbumCredit struct {
 // is nothing to unify the album's files on, so no field is written.
 var ErrNoAlbumArtist = errors.New("tag: no album-level artist to write")
 
+// ErrNoAlbumID reports an attempt to move a file with no target album.
+var ErrNoAlbumID = errors.New("tag: no album id to write")
+
 // SetAlbumCredit writes the release-level fields of one file and reports
 // whether the file actually changed.
 //
@@ -109,6 +112,132 @@ func SetAlbumCredit(path string, credit AlbumCredit) (changed bool, err error) {
 	}
 	if fillDisc && !hasDisc {
 		next = append(next, Entry{Key: discKey, Value: strconv.Itoa(credit.Disc)})
+	}
+	if err := SetEntries(path, next); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// AlbumMembership is the release a file is moved onto when the album page
+// joins one NetEase album id into another. It is a deliberate replacement, not
+// a gap fill: the id, album artist, album name, year, label and the track's
+// place on the release are all written as given.
+//
+// A zero number or an empty string means "not known" and leaves that field as
+// it was. The track's own identity — title, ARTIST list, song id, lyrics —
+// and the artwork are never part of this write.
+type AlbumMembership struct {
+	AlbumID int64
+	Artist  string
+	Album   string
+	Year    int
+	Label   string
+	Track   int
+	Disc    int
+}
+
+// SetAlbumMembership moves one file onto a release in a single rewrite.
+//
+// Cover-based alignment is the one repair that changes the grouping id itself:
+// every other album repair keeps the id the file carries. The fields written
+// are the release-level ones that follow from that move — ALBUMARTIST,
+// ALBUM, DATE, TRACKNUMBER, DISCNUMBER, LABEL and NETEASE_ALBUM_ID (their ID3
+// spellings on MP3). The old spellings of a replaced field are removed so no
+// reader can pick up the previous value; every other entry is carried through,
+// and SetEntries keeps audio and artwork untouched.
+//
+// Calling it twice with the same values is a no-op.
+func SetAlbumMembership(path string, m AlbumMembership) (changed bool, err error) {
+	if m.AlbumID <= 0 {
+		return false, ErrNoAlbumID
+	}
+	artist := strings.TrimSpace(m.Artist)
+	if artist == "" {
+		return false, ErrNoAlbumArtist
+	}
+
+	format, entries, err := Entries(path)
+	if err != nil {
+		return false, err
+	}
+
+	album := strings.TrimSpace(m.Album)
+	label := strings.TrimSpace(m.Label)
+	year, track, disc := saneYear(m.Year), saneNumber(m.Track), saneNumber(m.Disc)
+
+	type fieldGroup struct {
+		// keys are every spelling the field may have in the file. They are
+		// replaced together by key.
+		keys []string
+		key  string
+		val  string
+		on   bool
+	}
+	var groups []fieldGroup
+	if format == FormatMP3 {
+		groups = []fieldGroup{
+			{keys: []string{frameAlbumArtist}, key: frameAlbumArtist, val: artist, on: true},
+			{keys: []string{frameAlbum}, key: frameAlbum, val: album, on: album != ""},
+			{keys: []string{frameYear, frameRecordingTime}, key: frameYear, val: strconv.Itoa(year), on: year != 0},
+			{keys: []string{frameTrack}, key: frameTrack, val: strconv.Itoa(track), on: track != 0},
+			{keys: []string{frameDisc}, key: frameDisc, val: strconv.Itoa(disc), on: disc != 0},
+			{keys: []string{framePublisher}, key: framePublisher, val: label, on: label != ""},
+			{keys: []string{"NETEASE_ALBUM_ID"}, key: "NETEASE_ALBUM_ID", val: strconv.FormatInt(m.AlbumID, 10), on: true},
+		}
+	} else {
+		groups = []fieldGroup{
+			{keys: []string{"ALBUMARTIST"}, key: "ALBUMARTIST", val: artist, on: true},
+			{keys: []string{"ALBUM"}, key: "ALBUM", val: album, on: album != ""},
+			{keys: []string{"DATE", "YEAR"}, key: "DATE", val: strconv.Itoa(year), on: year != 0},
+			{keys: []string{"TRACKNUMBER", "TRACK"}, key: "TRACKNUMBER", val: strconv.Itoa(track), on: track != 0},
+			{keys: []string{"DISCNUMBER"}, key: "DISCNUMBER", val: strconv.Itoa(disc), on: disc != 0},
+			{keys: []string{"LABEL", "ORGANIZATION"}, key: "LABEL", val: label, on: label != ""},
+			{keys: []string{"NETEASE_ALBUM_ID"}, key: "NETEASE_ALBUM_ID", val: strconv.FormatInt(m.AlbumID, 10), on: true},
+		}
+	}
+
+	owner := make(map[string]int)
+	for i, g := range groups {
+		if !g.on {
+			continue
+		}
+		for _, k := range g.keys {
+			owner[strings.ToLower(k)] = i
+		}
+	}
+
+	used := make([]bool, len(groups))
+	next := make([]Entry, 0, len(entries)+len(groups))
+	for _, e := range entries {
+		i, ok := owner[strings.ToLower(e.Key)]
+		if !ok {
+			next = append(next, e)
+			continue
+		}
+		if used[i] {
+			continue // a second spelling of a field that was replaced
+		}
+		used[i] = true
+		next = append(next, Entry{Key: groups[i].key, Value: groups[i].val})
+	}
+	for i, g := range groups {
+		if g.on && !used[i] {
+			next = append(next, Entry{Key: g.key, Value: g.val})
+		}
+	}
+
+	same := len(entries) == len(next)
+	if same {
+		for i := range entries {
+			if entries[i] != next[i] {
+				same = false
+				break
+			}
+		}
+	}
+	if same {
+		return false, nil
 	}
 	if err := SetEntries(path, next); err != nil {
 		return false, err
