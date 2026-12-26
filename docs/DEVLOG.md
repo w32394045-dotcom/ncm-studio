@@ -80,6 +80,14 @@
 | 3 | 测试夹具里 `t2.flac` 和 `u1.flac` 拿到同一 original（本应一个有一个无） | 测试的 `writeAlbumFixture` 用**文件名 rune 和**作音频种子，`t2` 与 `u1` 和相同 → 同音频指纹 → 同一个封面库条目 | 夹具改名 `z1.flac` 避开碰撞 | 真实音频指纹来自内容，不适用；测试保留显式注释 |
 | 4 | 设计上差点直接自动「绿框 + 合并」 | 用户后来明确要手选、随机分批色、首勾后其它框消失、不同封面先问 | 改为交互式选择 + 服务端 `force` 复验；多次需求都记录在本节 | 回归里的 E2E 逐条断言这些交互 |
 
+### v1.7.11 发版结果（已实测）
+
+- commit `b465d82`（`albums: force-align same-name albums by recorded original cover (v1.7.11)`），tag `v1.7.11`；main 已推。
+- CI run `51899082196` **success**：创建 04:50:38Z → 结束 04:57:45Z（约 **7 分 07 秒**；v1.7.10 约 8.5 分钟）。`version` success；`test` 04:50:52Z→04:53:16Z success（带 `with_quic with_utls`）；10 个 `compile` matrix legs 全部 success（04:54:52Z 时都已 completed）；`binaries` 04:54:56Z→04:56:22Z success；`windows-setup`、`linux-packages` success；`release` 04:57:11Z→04:57:44Z success。
+- Release `v1.7.11`：release id `498057287`，17 个 assets，`draft=false`、`prerelease=false`，published 04:57:43Z；release body 含「原始封面」说明。
+- 产物校验：`ncm-studio-1.7.11-windows-amd64-setup.exe` 10,861,971 B，sha256 `ab2f0b02c3eeff4f4124098581edeca87458ecef7e296fb2c6caf1ba564c4f2e`，与 `checksums.txt` 和 GitHub asset digest 三方一致；下载后 `ProductVersion` / `FileVersion` = **1.7.11**。
+- 链接：https://github.com/w32394045-dotcom/ncm-studio/releases/tag/v1.7.11
+
 ### 遗留 / 待真机
 
 - **未在用户真实曲库执行合并**：只做了只读统计，没有点真实合并（用户自己决定装新版后用）。真实库首次开启开关时，预计只对同名多编号的候选组做指纹读取（推断：用户库约 78 个文件；没有记录耗时），更大曲库的扫描耗时未测。
