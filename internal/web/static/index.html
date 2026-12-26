@@ -1504,6 +1504,14 @@ dialog.dlg-wide[open]{
       <p class="hint" data-i18n="albums.coverAlignHint"></p>
       <div class="album-cover-tools" id="albumCoverTools" hidden>
         <p class="hint" data-i18n="albums.coverPickHint"></p>
+        <!-- The opt-in half: when on, a moved file's song id, title and
+             artists are rewritten from the target album's track too. Off by
+             default; remembered per browser with the main switch. -->
+        <label class="check">
+          <input type="checkbox" id="albumCoverAlignTrack">
+          <span data-i18n="albums.coverAlignTrack"></span>
+        </label>
+        <p class="hint" data-i18n="albums.coverAlignTrackHint"></p>
         <div class="album-cover-bar">
           <span class="hint" id="albumCoverChosen" hidden></span>
           <span class="spacer"></span>
@@ -7478,12 +7486,17 @@ function infoFacts(e) {
 // (name + original-cover digest) to the random colour assigned for this scan.
 const AL = {
   scan: null, loaded: false, busy: false, last: [],
-  coverAlign: false, coverSel: [], coverForce: false, picking: false,
+  coverAlign: false, coverAlignTrack: false, coverSel: [], coverForce: false, picking: false,
   coverColors: {}, frameCounts: new Map(), clusterCounts: new Map(),
 };
 
 function albumNormName(g) {
-  return String((g && g.album) || "").trim().toLowerCase();
+  // Same rule as the server's foldTextKey: letters and numbers only, lower
+  // case, full-width forms folded. "Nos. 5 & 7" and "Nos.5 & 7" are one name.
+  return String((g && g.album) || "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
 function albumById(id) {
@@ -7641,6 +7654,8 @@ function renderAlbums() {
   $("albumCoverAlign").checked = alignOn;
   $("albumCoverAlign").disabled = AL.busy;
   $("albumCoverTools").hidden = !alignOn;
+  $("albumCoverAlignTrack").checked = AL.coverAlignTrack;
+  $("albumCoverAlignTrack").disabled = AL.busy;
   if (alignOn) {
     const chosenEl = $("albumCoverChosen");
     const clearBtn = $("albumCoverClear");
@@ -7914,6 +7929,15 @@ function onAlbumCoverToggle() {
   }
 }
 
+function onAlbumCoverTrackToggle() {
+  if (AL.busy) {
+    $("albumCoverAlignTrack").checked = AL.coverAlignTrack;
+    return;
+  }
+  AL.coverAlignTrack = $("albumCoverAlignTrack").checked;
+  saveUI({ albumCoverAlignTrack: AL.coverAlignTrack });
+}
+
 async function mergeSelectedAlbums() {
   if (AL.busy || AL.picking) return;
   const selected = AL.coverSel.map(albumById).filter(Boolean);
@@ -7931,6 +7955,8 @@ async function mergeSelectedAlbums() {
     tracks: target.tracks,
   });
   if (forced) body += " " + t("albums.coverConfirmForced");
+  const alignTrack = AL.coverAlignTrack;
+  if (alignTrack) body += " " + t("albums.coverConfirmTrack");
   const ok = await askConfirm({
     title: t("albums.coverConfirmTitle"),
     body: body,
@@ -7948,6 +7974,7 @@ async function mergeSelectedAlbums() {
       recursive: $("albumRecursive").checked,
       albumIds: selected.map((g) => g.albumId),
       force: forced > 0,
+      alignTrack: alignTrack,
     });
     const lines = [];
     let bad = out.failed || 0;
@@ -7962,6 +7989,10 @@ async function mergeSelectedAlbums() {
         }));
       }
       for (const e of r.errors || []) lines.push("  " + e);
+    }
+    if (alignTrack) {
+      if (out.trackAligned) lines.push(t("albums.coverResultTrackAligned", { n: out.trackAligned }));
+      if (out.trackUnmatched) lines.push(t("albums.coverResultTrackUnmatched", { n: out.trackUnmatched }));
     }
     AL.last = lines;
     AL.busy = false;
@@ -9519,6 +9550,7 @@ $("albumBrowse").addEventListener("click", async () => {
 });
 $("albumRecursive").addEventListener("change", () => saveUI({ albumRecursive: $("albumRecursive").checked }));
 $("albumCoverAlign").addEventListener("change", onAlbumCoverToggle);
+$("albumCoverAlignTrack").addEventListener("change", onAlbumCoverTrackToggle);
 $("albumCoverClear").addEventListener("click", clearAlbumCoverSelection);
 $("albumCoverMerge").addEventListener("click", mergeSelectedAlbums);
 $("albumFixAll").addEventListener("click", () => {
@@ -9983,6 +10015,8 @@ async function boot() {
   // The cover-alignment switch is its own remembered choice, off by default.
   AL.coverAlign = !!ui.albumCoverAlign;
   $("albumCoverAlign").checked = AL.coverAlign;
+  AL.coverAlignTrack = !!ui.albumCoverAlignTrack;
+  $("albumCoverAlignTrack").checked = AL.coverAlignTrack;
 
   setLang(S.cfg.lang || detectLang(), false);
   syncSettings();

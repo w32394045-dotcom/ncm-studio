@@ -73,7 +73,7 @@ const albumBody = `{
     "subType": "录音室版"
   },
   "songs": [
-    {"id": 186016, "no": 3, "disc": 1, "name": "东风破"},
+    {"id": 186016, "no": 3, "disc": 1, "name": "东风破", "ar": [{"id": 100, "name": "周杰伦"}, {"id": 200, "name": "方文山"}]},
     {"id": 186017, "no": 1000, "disc": -1, "name": "impossible position"},
     {"id": 0, "no": 1, "disc": 1, "name": "no id, must be dropped"}
   ]
@@ -133,6 +133,13 @@ func TestAlbumParsesTheCatalogueEntry(t *testing.T) {
 	}
 	if tr, ok := a.Tracks[186016]; !ok || tr.No != 3 || tr.Disc != 1 {
 		t.Errorf("track 186016 = %+v (present %v), want 3/1", tr, ok)
+	}
+	if tr := a.Tracks[186016]; tr.Title != "东风破" {
+		t.Errorf("track 186016 title = %q, want 东风破", tr.Title)
+	}
+	if tr := a.Tracks[186016]; len(tr.Artists) != 2 || tr.Artists[0] != "周杰伦" || tr.Artists[1] != "方文山" ||
+		len(tr.ArtistIDs) != 2 || tr.ArtistIDs[0] != 100 || tr.ArtistIDs[1] != 200 {
+		t.Errorf("track 186016 artists = %v / %v, want the track's own ar", tr.Artists, tr.ArtistIDs)
 	}
 	// A number the catalogue invented is "unknown", not the number it claimed.
 	if tr, ok := a.Tracks[186017]; !ok || tr.No != 0 || tr.Disc != 0 {

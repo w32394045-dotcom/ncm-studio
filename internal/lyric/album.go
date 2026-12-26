@@ -46,10 +46,19 @@ const (
 
 // AlbumTrack is where one song sits on an album. Both numbers are zero when the
 // catalogue did not report a plausible one, which is the same "unknown" the tag
-// writers already understand.
+// writers already understand. Title is the catalogue's spelling of the song;
+// it lets a caller recognise the same recording on a duplicate album entry
+// whose track list uses another song id.
 type AlbumTrack struct {
-	No   int
-	Disc int
+	No    int
+	Disc  int
+	Title string
+	// Artists and ArtistIDs are the track's own performers (album.songs[].ar),
+	// parallel lists in catalogue order. They are what the optional "align the
+	// track identity too" merge rewrite uses; the release-level credit stays
+	// in Album.Artists.
+	Artists   []string
+	ArtistIDs []int64
 }
 
 // Album is one album's catalogue entry.
@@ -118,10 +127,12 @@ func trackNumber(n int) int {
 // a number in "disc", the newer one as a zero-padded string in "cd" ("01"). Both
 // are read, and the numeric field wins when it is there.
 type albumSong struct {
-	ID   int64  `json:"id"`
-	No   int    `json:"no"`
-	Disc int    `json:"disc"`
-	CD   string `json:"cd"`
+	ID      int64         `json:"id"`
+	No      int           `json:"no"`
+	Disc    int           `json:"disc"`
+	CD      string        `json:"cd"`
+	Name    string        `json:"name"`
+	Artists []albumArtist `json:"ar"`
 }
 
 // disc is the disc number this entry states, in whichever spelling it used.
@@ -155,6 +166,7 @@ type albumInfo struct {
 // albumArtist is one artist object, in as much of it as an album-level credit
 // needs: the name.
 type albumArtist struct {
+	ID   int64  `json:"id"`
 	Name string `json:"name"`
 }
 
@@ -342,7 +354,16 @@ func (c *Client) albumFrom(ctx context.Context, endpoint string, albumID int64) 
 		if s.ID <= 0 {
 			continue
 		}
-		out.Tracks[s.ID] = AlbumTrack{No: trackNumber(s.No), Disc: s.disc()}
+		tr := AlbumTrack{No: trackNumber(s.No), Disc: s.disc(), Title: strings.TrimSpace(s.Name)}
+		for _, ar := range s.Artists {
+			name := strings.TrimSpace(ar.Name)
+			if name == "" {
+				continue
+			}
+			tr.Artists = append(tr.Artists, name)
+			tr.ArtistIDs = append(tr.ArtistIDs, ar.ID)
+		}
+		out.Tracks[s.ID] = tr
 	}
 	return out, nil
 }

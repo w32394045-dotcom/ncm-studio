@@ -594,6 +594,32 @@ func (c *lyricCaches) forWorkspace(workspace string) *lyric.Client {
 	return c.client
 }
 
+// lyricResultState maps a conversion result to the row's lyric state and to
+// whether the catalogue explicitly answered "no lyrics for this track".
+//
+// "No lyrics" is an answer, not a failure: the row reads 无歌词, the file is
+// marked confirmed-none so later lyric batches leave it alone, and nothing is
+// queued for a rate-limit retry. Only a real lookup failure is "failed"; a
+// conversion that never asked (lyrics off, no client) or never found an id is
+// "none" without a mark. This is the same distinction the fill-info and lyric
+// pages already make; the conversion path used to derive "failed" from any
+// warning, which turned every instrumental into 歌词获取失败.
+func lyricResultState(res *pipeline.Result) (state string, confirmedNone bool) {
+	if res == nil {
+		return "none", false
+	}
+	switch {
+	case res.Lyrics != nil:
+		return "ok", false
+	case res.LyricsNone:
+		return "none", true
+	case res.LyricsFailed, len(res.Warnings) > 0:
+		return "failed", false
+	default:
+		return "none", false
+	}
+}
+
 // makeProcessor adapts the pipeline to the job pool, adding the decisions the
 // pool itself has no business making: whether to skip a file that is already
 // decrypted, and recording the result afterwards.
@@ -665,12 +691,7 @@ func makeProcessor(st *store.Store, caches *lyricCaches) job.Processor {
 			return job.Result{}, fmt.Errorf("read file: %w", err)
 		}
 
-		lyricState := "none"
-		if res.Lyrics != nil {
-			lyricState = "ok"
-		} else if len(res.Warnings) > 0 {
-			lyricState = "failed"
-		}
+		lyricState, confirmedNone := lyricResultState(res)
 
 		// The pipeline reports the name and the id it settled on, which are not
 		// always the container's own: a file with an empty metadata block gets
@@ -693,15 +714,15 @@ func makeProcessor(st *store.Store, caches *lyricCaches) job.Processor {
 			log.Printf("record %s: %v", it.Name, err)
 		}
 
-		// The catalogue's answer about this output's lyrics is worth keeping:
-		// the lyrics pages then leave the file out of their batches instead of
-		// asking the same question on every run.
-		switch lyricState {
-		case "none":
+		// Only an explicit "the catalogue has no lyrics for this track" is
+		// remembered. A conversion that did not ask for lyrics, found no id,
+		// or hit a request failure must not mark the file as confirmed none.
+		switch {
+		case confirmedNone:
 			if err := st.MarkNoLyrics(res.OutputPath); err != nil {
 				log.Printf("mark no lyrics %s: %v", filepath.Base(res.OutputPath), err)
 			}
-		case "ok":
+		case lyricState == "ok":
 			st.ClearNoLyrics(res.OutputPath)
 		}
 

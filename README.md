@@ -16,7 +16,8 @@ playable — all from your own machine.
   mode writes the first candidate instead of stopping on a tie, while ties otherwise wait for your
   choice.
 - **Lyrics & translation** — fill in lyrics after the fact, import/export `.lrc`, and translate with
-  an OpenAI-compatible model (loose or literal style).
+  an OpenAI-compatible model (loose or literal style). A track the catalogue has no words for is
+  recorded as *no lyrics*, not as a failed lookup; conversion marks it the same way.
 - **Covers** — per file: view, upload, pull the official artwork, remove. Batch: upload one image
   to many files, pull each file's own official cover, restore each file's own original; the
   original is remembered before any batch write.
@@ -24,7 +25,8 @@ playable — all from your own machine.
   credit, so a player stops drawing one album as several cards. Track-level `ARTIST` is left alone.
   When one album name carries several NetEase ids, an independent **original-cover** switch groups
   same-cover ids in random-colour frames, lets you pick a batch and merge the minority into the
-  majority — opt-in separately because a cover match can be wrong.
+  majority — opt-in separately because a cover match can be wrong — and an optional sub-switch also
+  aligns the target album's song ID, title and artists.
 - **Advanced edit** — every tag of a file as an editable key/value list, saved exactly as typed
   (its own tab, also reachable from the cover editor).
 - **IP pool** — import your own proxy subscription; the embedded sing-box carries this app's
@@ -527,9 +529,11 @@ album, how many files were rewritten, how many already matched, and any file tha
 
 ## Force-aligning same-name albums by the original cover
 
-NetEase sometimes files one release under several album ids that all carry the same name.
-"Unify" works inside one id and cannot see that two ids are the same release. The Albums tab has
-a separate, off-by-default switch for that: **Force-align same-name albums by original cover**.
+NetEase sometimes files one release under several album ids that all carry the same name — and
+even the title can differ by a space or punctuation ("Nos. 5 & 7" vs "Nos.5 & 7"). Names are
+compared with case, spacing, punctuation and full-width forms folded. "Unify" works inside one id
+and cannot see that two ids are the same release. The Albums tab has a separate, off-by-default
+switch for that: **Force-align same-name albums by original cover**.
 
 - **Original means the first-time cover.** The comparison uses the artwork saved the first time
   this tool saw each file (`cover.KindOriginal`, the "true original" in the cover editor), never
@@ -548,12 +552,19 @@ a separate, off-by-default switch for that: **Force-align same-name albums by or
   confirmation repeats the warning.
 - **Minority moves into majority.** The selected album with the most files keeps its id; ties
   keep the album picked first. Each file of the other ids is rewritten once: album id, album
-  artist, album name, year, disc, track number (only when the target's catalogue entry lists the
-  song) and label come from the target release's NetEase entry. Audio, lyrics, the current cover
-  and each track's own `ARTIST` are untouched. Ids with different names are refused; without the
-  page's confirmation a differing or unknown original cover also gets HTTP 409 from the server
-  and nothing is written. Reading originals never creates a cover record for a track that has
-  none.
+  artist, album name, year, disc, track number and label come from the target release's NetEase
+  entry. Track/disc come from the target's listing of the same `musicID`; duplicate album entries
+  may use other song ids, so a unique match on the folded track title is the fallback. Audio,
+  lyrics and the current cover are untouched. Ids with different folded names are refused;
+  without the page's confirmation a differing or unknown original cover also gets HTTP 409 from
+  the server and nothing is written. Reading originals never creates a cover record for a track
+  that has none.
+- **Optional: also align the song identity.** A second checkbox, off by default under the cover
+  switch: **Also align song ID, title and artists when merging**. When on, every source file
+  that matched a target track also has `NETEASE_MUSIC_ID`, `TITLE`, `ARTIST` and
+  `NETEASE_ARTIST_IDS` rewritten from that track in the same single rewrite. If no track matches
+  uniquely, those four fields stay as they were and the result says how many were not aligned.
+  With the box off only the release-level fields above change.
 
 ## IP pool: rotating egress IPs inside the app
 

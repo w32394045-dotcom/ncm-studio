@@ -646,6 +646,73 @@ func TestProcessUsesTheContainersIDWithoutSearching(t *testing.T) {
 	}
 }
 
+// A track the catalogue has no words for is an answer, not a failed
+// conversion. The instrumental placeholder must not reach the warnings (which
+// the conversion page used to render as 歌词获取失败), must not write a .lrc,
+// and must not set SearchLimited: nothing about this file is worth retrying.
+func TestProcessReportsNoLyricsAsAnAnswerNotAFailure(t *testing.T) {
+	const metaJSON = `{"format":"flac","musicId":123456,"musicName":"Pure Music Track",
+	 "artist":[["Known Artist",9]],"album":"Known Album","duration":214253}`
+	cat := &catalogue{lyric: `{"code":200,"lrc":{"lyric":"[00:05.00]纯音乐，请欣赏\n"}}`}
+	client := fakeLyricClient(t, cat)
+
+	dir := t.TempDir()
+	src := writeNCM(t, dir, "Some File Name.ncm", coverArt(), flacPayload(), metaJSON)
+	res, err := Process(context.Background(), src, Options{
+		OutputDir: filepath.Join(dir, "out"),
+		Lyrics:    LyricsEmbedAndFile,
+		Client:    client,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if got := cat.fetches(); len(got) != 1 || got[0] != "123456" {
+		t.Errorf("fetched %v, want the container's own id once", got)
+	}
+	if res.Lyrics != nil || res.LRCPath != "" {
+		t.Errorf("a no-lyrics answer produced lyrics or a sidecar: %+v", res)
+	}
+	if !res.LyricsNone || res.LyricsFailed || res.SearchLimited {
+		t.Errorf("flags = none:%v failed:%v limited:%v, want none:true failed:false limited:false",
+			res.LyricsNone, res.LyricsFailed, res.SearchLimited)
+	}
+	if len(res.Warnings) != 0 {
+		t.Errorf("no lyrics became warnings: %v", res.Warnings)
+	}
+	info, err := tag.Inspect(res.OutputPath)
+	if err != nil {
+		t.Fatalf("Inspect output: %v", err)
+	}
+	if info.MusicID != 123456 || info.Title != "Pure Music Track" || info.Album != "Known Album" || info.HasLyrics() {
+		t.Errorf("written file = %+v, want the container identity and no lyrics", info)
+	}
+}
+
+// A lookup that actually failed stays a failure: the distinction must not
+// turn rate limits or broken responses into a permanent "no lyrics" answer.
+func TestProcessKeepsARealLyricFailureAsFailed(t *testing.T) {
+	const metaJSON = `{"format":"flac","musicId":123456,"musicName":"Known Title",
+	 "artist":[["Known Artist",9]],"album":"Known Album","duration":214253}`
+	cat := &catalogue{lyric: `{"code":405,"msg":"busy"}`}
+	client := fakeLyricClient(t, cat)
+	dir := t.TempDir()
+	src := writeNCM(t, dir, "Some File Name.ncm", coverArt(), flacPayload(), metaJSON)
+	res, err := Process(context.Background(), src, Options{
+		OutputDir: filepath.Join(dir, "out"),
+		Lyrics:    LyricsEmbed,
+		Client:    client,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if res.Lyrics != nil || res.LyricsNone || !res.LyricsFailed {
+		t.Errorf("flags = lyrics:%v none:%v failed:%v, want a real failure", res.Lyrics, res.LyricsNone, res.LyricsFailed)
+	}
+	if len(res.Warnings) == 0 {
+		t.Error("a real lyric failure lost its warning")
+	}
+}
+
 // danzaMeta is the container metadata of the file the tags feature is about: it
 // names its own track and release, so the conversion needs no search and the
 // album id is the container's own.

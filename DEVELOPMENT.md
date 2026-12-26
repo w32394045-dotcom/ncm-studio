@@ -264,7 +264,11 @@ node tools/check-static.cjs
   `/api/albums` 只按 `AudioInfo.AlbumID` 分组并统计 `ALBUMARTIST` 的不同取值；没有专辑
   号的算 orphan、不改，目录查不到或 `album.artists` 为空时整张不动并给出原因。
 - **按原始封面强制对齐同名专辑：只认封面库的 `original`，绝不认音频当前封面。** 网易云会
-  把同一张专辑收录成多个同名 id，所以专辑页有独立开关（`localStorage` 的
+  把同一张专辑收录成多个同名 id，标题还可能只差空格/标点（实测用户库的
+  `Beethoven: Symphonies Nos. 5 & 7` vs `Nos.5 & 7`，两条目录条目的曲序、歌曲 ID、
+  专辑艺人和厂牌都不同）。所以「同名」用 `albumNameKey`=`foldTextKey`：只保留字母和数字、
+  lower、全角 ASCII 折半角；JS 端的 `albumNormName` 用 NFKC + `.toLowerCase()` +
+  `[^\p{L}\p{N}]` 剥离，两边等价。专辑页有独立开关（`localStorage` 的
   `albumCoverAlign`，默认关），`GET /api/albums?...&coverAlign=1` 才会对「同名多 id」的组
   按 `tag.AudioFingerprint` 查封面库。读取必须走 `cover.Store.OriginalForAudio`（只读
   `meta.json`，不创建目录）；用 `Store.Library` 会给文件夹里每个没打开过的文件建空目录，
@@ -282,13 +286,45 @@ node tools/check-static.cjs
   `SetEntries` 重写：`ALBUMARTIST`/`TPE2` 换成目标专辑目录的 `album.artists`；`ALBUM` 用
   目标**文件里的多数拼写**（不是目录名，否则合并后反而和多数文件不同名）；`DATE`/`TYER`
   （同时清掉 `YEAR`/`TDRC` 旧拼写）、`DISCNUMBER`/`TPOS`、`TRACKNUMBER`/`TRCK`、
-  `LABEL`/`TPUB` 和 `NETEASE_ALBUM_ID` 按目标目录资料替换；只有目标 `album.Tracks` 里
-  有该 `musicID` 时才改写曲序/碟号，否则保留旧值；零/空值一律不动。**当前封面、
-  歌词、音频、每首自己的 `ARTIST` 都不动**，目标自己的文件也不重写。测试：
+  `LABEL`/`TPUB` 和 `NETEASE_ALBUM_ID` 按目标目录资料替换。曲序/碟号先查
+  `targetTrackFor`：目标 `album.Tracks[f.musicID]` 有且 `No!=0` 就用它；网易云重复条目
+  常用**不同歌曲 ID**（用户库那首 II. Andante 源是 4430599，目标是 1987499601），
+  找不到时按 `foldTextKey(title)` 与 `AlbumTrack.Title` 唯一匹配且 `No!=0`，歧义/未命中
+  就保留旧值；零/空值一律不动。**不勾新选项时，当前封面、歌词、音频、每首自己的
+  `ARTIST`、`TITLE`、`NETEASE_MUSIC_ID`、`NETEASE_ARTIST_IDS` 都不动**，目标自己的文件
+  也不重写。`lyric.albumSong` 因此要读 `name`/`ar`，`AlbumTrack` 带
+  `Title/Artists/ArtistIDs`。
+- **「同时对齐歌曲 ID、歌名和歌手」是封面合并下的第二个独立开关，默认关**
+  （`localStorage` 的 `albumCoverAlignTrack`；请求字段 `alignTrack`）。开启后，来源文件
+  在同一次 `SetAlbumMembership` 重写里，按 `targetTrackFor` 唯一命中的目标曲目额外写：
+  `NETEASE_MUSIC_ID`=目标曲目 ID、`TITLE`=目标曲目名、`ARTIST`=目标曲目 `ar[].name`
+  （FLAC 每个名字一条 `ARTIST`；MP3 一条 `TPE1`，`", "` 连接）、
+  `NETEASE_ARTIST_IDS`=`ar[].id` 逗号列表。四者全有才写对应字段（`AlbumMembership` 的
+  `MusicID/Title/Artists/ArtistIDs` 零/空则保持原值）；未命中唯一曲目时这四项保留原值，
+  response 的 `trackAligned/trackUnmatched` 计数并在页面结果行显示。`ARTIST` 仅在
+  `AlignTrack` 打开时替换；歌曲 ID 变了也是用户显式勾选的结果（旧歌词/翻译仍保留，
+  之后按新 ID 查歌词/封面）。测试：
   `TestAlbumCoverAlignMergesOnlyByRecordedOriginalCover`（真实服务：原封面、当前封面干扰、
-  多数/并列、强制 409、同名限制、来源文件曲序、封面/音频保留）、`TestSetAlbumMembership*`、
-  `TestOriginalForAudioReadsWithoutCreatingALibrary`；并用 Playwright 对实际二进制跑过
-  开关 → 配色 → 第一张红框 → 警告/取消/确认 → 清空 → 正常合并 → 强制合并 → 重扫的全流程。
+  多数/并列、强制 409、同名限制、来源文件曲序、封面/音频保留）、
+  `TestAlbumCoverAlignFoldsNamesAndOptionallyAlignsTrackIdentity`（真实服务、折叠同名、
+  无 original 强制确认、关闭/开启 AlignTrack 两种结果）、
+  `TestTargetTrackForPrefersTheMusicIDAndRejectsAmbiguousTitles`、`TestSetAlbumMembership*`
+  （含 FLAC/MP3 四项身份改写）、`TestOriginalForAudioReadsWithoutCreatingALibrary`；并用
+  Playwright 对实际二进制跑过 v1.7.11 的配色/红框/警告/强制合并，以及 v1.7.12 的
+  折叠同名 → 无 original 警告 → 选项默认关/开两版确认框 → 合并后 ID/曲名/歌手对齐。
+- **转换时「无歌词」是答案，不是失败。** `pipeline.Result` 新增
+  `LyricsNone`（目录明确回答 ErrNotFound：空 lrc、uncollected、纯音乐占位）与
+  `LyricsFailed`（真正的传输/HTTP/限流/解码失败）。`Process` 对 ErrNotFound 不再
+  append warning（旧代码给「no lyrics available for this track」加 warning，main 再用
+  `len(res.Warnings)>0 → lyricState="failed"`，于是每首纯音乐都显示「歌词获取失败」，
+  而且不会写 `no-lyrics.json`）。`main.go lyricResultState` 的规则：
+  `Lyrics!=nil → ok`；`LyricsNone → none` 且 `confirmedNone=true`；`LyricsFailed` 或其它
+  搜索/查找 warning → failed；其余（没请求歌词、没有 client、没找到 id 等）→ none 但
+  **不确认**。只有 `confirmedNone` 才 `st.MarkNoLyrics(output)`；`ok` 才 `ClearNoLyrics`。
+  补资讯/歌词页早已区分 ErrNotFound 与请求错误，这一条把转换路径补齐；回归：
+  `TestProcessReportsNoLyricsAsAnAnswerNotAFailure`（纯音乐占位 → LyricsNone、无 warning、
+  无 .lrc、文件身份正常）、`TestProcessKeepsARealLyricFailureAsFailed`（code 405 →
+  LyricsFailed + warning）、`TestLyricResultStateSeparatesNoLyricsFromFailure`。
 - **「IP 池」（`internal/ippool`）是嵌进主程序的 sing-box，不是系统代理。** `main.go` 把
   `ippool.New(<workspace>/ippool.json)` 建在 `lyricCaches` 旁边；`lyricCaches.forWorkspace`
   给每个 client 装上同一个 `ipPool.Transport()`（稳定的 `*Rotator`），封面下载三处

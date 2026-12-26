@@ -369,7 +369,14 @@ func (f albumFixture) scanWithCoverAlign(t *testing.T) albumScan {
 
 func (f albumFixture) postCoverAlign(t *testing.T, ids []int64, force bool) (int, albumCoverMergeResponse, string) {
 	t.Helper()
-	payload, _ := json.Marshal(albumCoverMergeRequest{Dir: f.dir, Recursive: true, AlbumIDs: ids, Force: force})
+	return f.postCoverAlignFull(t, ids, force, false)
+}
+
+func (f albumFixture) postCoverAlignFull(t *testing.T, ids []int64, force, alignTrack bool) (int, albumCoverMergeResponse, string) {
+	t.Helper()
+	payload, _ := json.Marshal(albumCoverMergeRequest{
+		Dir: f.dir, Recursive: true, AlbumIDs: ids, Force: force, AlignTrack: alignTrack,
+	})
 	resp, err := http.Post(f.URL+"/api/albums/cover-align", "application/json", bytes.NewReader(payload))
 	if err != nil {
 		t.Fatal(err)
@@ -693,5 +700,208 @@ func TestAlbumCoverAlignMergesOnlyByRecordedOriginalCover(t *testing.T) {
 	e1, _ := tag.Inspect(paths["e1"])
 	if e1.AlbumID != 910007 || e1.AlbumArtist != "Tie Artist" || e1.Year != 2020 || e1.Label != "Tie Label" {
 		t.Errorf("tie loser = %+v, want the tie target release", e1)
+	}
+}
+
+// duplicateAlbumCatalog models the real NetEase shape the Kleiber Beethoven
+// files carry: two album ids for the same recording, with different title
+// spacing, a different track order and different song ids on each entry.
+func duplicateAlbumCatalog(t *testing.T) *lyric.Client {
+	t.Helper()
+	const ar = `[{"id":11,"name":"Orchestra"},{"id":12,"name":"Conductor"},{"id":13,"name":"Composer"}]`
+	track := func(id int64, no int, name string) string {
+		return fmt.Sprintf(`{"id":%d,"no":%d,"disc":1,"cd":"01","name":%q,"ar":%s}`, id, no, name, ar)
+	}
+	songs := strings.Join([]string{
+		track(9300101, 5, "Symphony No. 5 in C Minor, Op. 67:I. Allegro con brio"),
+		track(9300102, 6, "Symphony No. 5 in C Minor, Op. 67:II. Andante con moto"),
+		track(9300103, 7, "Symphony No. 5 in C Minor, Op. 67:III. Allegro"),
+		track(9300104, 8, "Symphony No. 5 in C Minor, Op. 67:IV. Allegro"),
+	}, ",")
+	body := fmt.Sprintf(`{"code":200,"album":{"id":930001,"name":"Symphony: Nos. 5 & 7","artists":[{"id":1,"name":"Target Album Artist"}],"publishTime":788918400000,"company":"Target Label"},"songs":[%s]}`, songs)
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/930001") {
+			io.WriteString(w, body)
+			return
+		}
+		io.WriteString(w, `{"code":200,"album":null,"songs":[]}`)
+	}))
+	t.Cleanup(stub.Close)
+	oldPrimary, oldFallback := lyric.AlbumEndpoint, lyric.AlbumFallbackEndpoint
+	lyric.AlbumEndpoint, lyric.AlbumFallbackEndpoint = stub.URL+"/api/v1/album", stub.URL+"/api/album"
+	t.Cleanup(func() { lyric.AlbumEndpoint, lyric.AlbumFallbackEndpoint = oldPrimary, oldFallback })
+
+	c := lyric.NewClient(t.TempDir())
+	c.HTTP = &http.Client{Timeout: 5 * time.Second}
+	c.MinInterval = 0
+	c.SearchMinInterval = 0
+	return c
+}
+
+// newDuplicateAlbumFixture builds three majority files under album 930001
+// ("Nos. 5 & 7") and one minority file under 930002 ("Nos.5 & 7"). No cover
+// library records exist: current covers are identical but are not evidence.
+func newDuplicateAlbumFixture(t *testing.T) (albumFixture, map[string]string) {
+	t.Helper()
+	f := newAlbumFixture(t)
+	f.app.clients = func(string) *lyric.Client { return duplicateAlbumCatalog(t) }
+	f.dir = t.TempDir()
+	art := append([]byte{0xFF, 0xD8, 0xFF}, bytes.Repeat([]byte("current-cover"), 40)...)
+	paths := map[string]string{}
+	write := func(key, name, title string, albumID, musicID int64, album, aa string, year, track, disc int, artists []string, artistIDs []int64) string {
+		p := writeAlbumFixture(t, f.dir, name, &tag.Tags{
+			Title: title, Artists: artists, ArtistIDs: artistIDs, AlbumArtist: aa, Album: album,
+			Year: year, Track: track, Disc: disc, Label: "Old Label", Lyrics: "[00:00.00] keep me",
+			Cover: art, CoverMIME: "image/jpeg", MusicID: musicID, AlbumID: albumID,
+		})
+		paths[key] = p
+		return p
+	}
+	write("t1", "t1.flac", "Symphony No. 5 in C Minor, Op. 67:I. Allegro con brio", 930001, 9300101,
+		"Symphony: Nos. 5 & 7", "Target Album Artist", 1995, 5, 1, []string{"Orchestra", "Conductor", "Composer"}, []int64{11, 12, 13})
+	write("t2", "t2.flac", "Symphony No. 5 in C Minor, Op. 67:III. Allegro", 930001, 9300103,
+		"Symphony: Nos. 5 & 7", "Target Album Artist", 1995, 7, 1, []string{"Orchestra", "Conductor", "Composer"}, []int64{11, 12, 13})
+	write("t3", "t3.flac", "Symphony No. 5 in C Minor, Op. 67:IV. Allegro", 930001, 9300104,
+		"Symphony: Nos. 5 & 7", "Target Album Artist", 1995, 8, 1, []string{"Orchestra", "Conductor", "Composer"}, []int64{11, 12, 13})
+	write("src", "src.flac", "Symphony No. 5 in C Minor, Op. 67II. Andante con moto", 930002, 9400001,
+		"Symphony: Nos.5 & 7", "Old Minority AA", 2001, 2, 2, []string{"Old Artist"}, []int64{999})
+	return f, paths
+}
+
+// The album name comparison folds spacing/punctuation/full-width forms, so
+// "Nos. 5 & 7" and "Nos.5 & 7" are candidates. Without recorded originals the
+// server still refuses unless the user confirmed Force. Once forced, the
+// minority file gets the target release fields and its track number from the
+// target entry's unique folded-title match — the source song id 9400001 is not
+// on the target at all. Without AlignTrack the file's own song id, title,
+// artists and artist ids stay; with AlignTrack they are rewritten from that
+// target track in the same pass.
+func TestAlbumCoverAlignFoldsNamesAndOptionallyAlignsTrackIdentity(t *testing.T) {
+	keyCases := [][2]string{
+		{"Beethoven: Symphonies Nos. 5 & 7", "Beethoven: Symphonies Nos.5 & 7"},
+		{"Beethoven: Symphonies Nos. 5 & 7", "Beethoven：Symphonies Nos．5 ＆ 7"},
+		{"  A  Title ", "atitle"},
+	}
+	for _, c := range keyCases {
+		if a, b := albumNameKey(c[0]), albumNameKey(c[1]); a != b || a == "" {
+			t.Errorf("albumNameKey(%q)=%q and albumNameKey(%q)=%q, want one non-empty key", c[0], a, c[1], b)
+		}
+	}
+	if albumNameKey("Symphony No. 5") == albumNameKey("Symphony No. 7") {
+		t.Error("different symphonies got the same folded key")
+	}
+
+	for _, alignTrack := range []bool{false, true} {
+		name := "release only"
+		if alignTrack {
+			name = "release and track identity"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, paths := newDuplicateAlbumFixture(t)
+			beforeFingerprint, err := tag.AudioFingerprint(paths["src"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			beforeBytes, _ := os.ReadFile(paths["src"])
+			scan := f.scanWithCoverAlign(t)
+			if !scan.CoverAlign {
+				t.Fatal("coverAlign scan flag missing")
+			}
+			for _, id := range []int64{930001, 930002} {
+				g := findAlbum(scan, id)
+				if g == nil {
+					t.Fatalf("album %d missing", id)
+				}
+				if g.OriginalCover != "" || g.OriginalCoverCount != 0 || g.OriginalCoverConflict {
+					t.Errorf("album %d unexpectedly has cover evidence: %+v", id, g)
+				}
+			}
+
+			// Missing original-cover records still refuse unforced merges.
+			status, _, body := f.postCoverAlignFull(t, []int64{930001, 930002}, false, alignTrack)
+			if status != http.StatusConflict {
+				t.Fatalf("missing-original merge without force: %d %s, want 409", status, body)
+			}
+			if raw, _ := os.ReadFile(paths["src"]); !bytes.Equal(raw, beforeBytes) {
+				t.Fatal("a refused merge rewrote the source file")
+			}
+
+			status, out, body := f.postCoverAlignFull(t, []int64{930002, 930001}, true, alignTrack)
+			if status != http.StatusOK || out.Changed != 1 || out.Failed != 0 || len(out.Results) != 1 {
+				t.Fatalf("forced merge: %d %s", status, body)
+			}
+			r := out.Results[0]
+			if r.TargetID != 930001 || r.TargetTracks != 3 || len(r.Sources) != 1 || r.Sources[0] != 930002 {
+				t.Errorf("target = %+v, want majority 930001 absorbing 930002 even when source first", r)
+			}
+			if alignTrack {
+				if r.TrackAligned != 1 || r.TrackUnmatched != 0 || out.TrackAligned != 1 || out.TrackUnmatched != 0 {
+					t.Errorf("track aligned/unmatched = %d/%d (%d/%d), want 1/0", r.TrackAligned, r.TrackUnmatched, out.TrackAligned, out.TrackUnmatched)
+				}
+			} else if r.TrackAligned != 0 || r.TrackUnmatched != 0 {
+				t.Errorf("track identity counters set while option off: %+v", r)
+			}
+
+			info, err := tag.Inspect(paths["src"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The release fields move to the majority target.
+			if info.AlbumID != 930001 || info.Album != "Symphony: Nos. 5 & 7" || info.AlbumArtist != "Target Album Artist" ||
+				info.Year != 1995 || info.Label != "Target Label" || info.Track != 6 || info.Disc != 1 {
+				t.Errorf("release = id %d album %q artist %q year %d label %q track %d disc %d",
+					info.AlbumID, info.Album, info.AlbumArtist, info.Year, info.Label, info.Track, info.Disc)
+			}
+			if !info.HasCover || info.Lyrics.Merged == "" {
+				t.Errorf("cover or lyrics lost: cover=%v lyrics=%q", info.HasCover, info.Lyrics.Merged)
+			}
+			if fp, _ := tag.AudioFingerprint(paths["src"]); fp != beforeFingerprint {
+				t.Error("audio fingerprint changed")
+			}
+
+			if alignTrack {
+				if info.MusicID != 9300102 || info.Title != "Symphony No. 5 in C Minor, Op. 67:II. Andante con moto" {
+					t.Errorf("track identity = id %d title %q, want target track 9300102 and its title", info.MusicID, info.Title)
+				}
+				if strings.Join(info.Artists, "|") != "Orchestra|Conductor|Composer" {
+					t.Errorf("ARTIST = %v, want the target track's three names", info.Artists)
+				}
+				if len(info.ArtistIDs) != 3 || info.ArtistIDs[0] != 11 || info.ArtistIDs[1] != 12 || info.ArtistIDs[2] != 13 {
+					t.Errorf("ArtistIDs = %v, want [11 12 13]", info.ArtistIDs)
+				}
+			} else {
+				if info.MusicID != 9400001 || info.Title != "Symphony No. 5 in C Minor, Op. 67II. Andante con moto" {
+					t.Errorf("release-only merge changed track identity: id %d title %q", info.MusicID, info.Title)
+				}
+				if strings.Join(info.Artists, "|") != "Old Artist" || len(info.ArtistIDs) != 1 || info.ArtistIDs[0] != 999 {
+					t.Errorf("release-only merge changed artists: %v / %v", info.Artists, info.ArtistIDs)
+				}
+			}
+		})
+	}
+}
+
+func TestTargetTrackForPrefersTheMusicIDAndRejectsAmbiguousTitles(t *testing.T) {
+	album := &lyric.Album{Tracks: map[int64]lyric.AlbumTrack{
+		1: {No: 1, Disc: 1, Title: "Same Title"},
+		2: {No: 2, Disc: 1, Title: "Same Title"},
+		3: {No: 3, Disc: 1, Title: "Other: Movement"},
+		4: {No: 0, Disc: 0, Title: "Unnumbered"},
+	}}
+	if id, tr, ok := targetTrackFor(album, albumFile{musicID: 99, title: "Same Title"}); ok {
+		t.Errorf("ambiguous title matched: id=%d track=%+v", id, tr)
+	}
+	if id, tr, ok := targetTrackFor(album, albumFile{musicID: 2, title: "Same Title"}); !ok || id != 2 || tr.No != 2 {
+		t.Errorf("same music id = %d/%+v/%v, want track 2", id, tr, ok)
+	}
+	if id, tr, ok := targetTrackFor(album, albumFile{musicID: 99, title: "other movement"}); !ok || id != 3 || tr.No != 3 {
+		t.Errorf("folded title = %d/%+v/%v, want track 3", id, tr, ok)
+	}
+	if id, tr, ok := targetTrackFor(album, albumFile{musicID: 99, title: "Unnumbered"}); ok {
+		t.Errorf("unnumbered track matched: id=%d track=%+v", id, tr)
+	}
+	if id, tr, ok := targetTrackFor(album, albumFile{musicID: 99, title: "..."}); ok {
+		t.Errorf("empty folded title matched: id=%d track=%+v", id, tr)
 	}
 }

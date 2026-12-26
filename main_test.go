@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"testing"
 
+	"ncm-studio/internal/lyric"
+	"ncm-studio/internal/pipeline"
 	"ncm-studio/internal/store"
 )
 
@@ -167,5 +169,37 @@ func TestPickRandomListenerFallsBackWhenTheRangeIsFull(t *testing.T) {
 	defer ln.Close()
 	if got == port {
 		t.Fatalf("bound the busy port %d", port)
+	}
+}
+
+// The conversion row's lyric state is derived here, not from "any warning".
+// An explicit no-lyrics answer is "none" and is the only case that may be
+// remembered as confirmed none; real lookup failures stay "failed", and a
+// conversion that did not ask for lyrics (or found no id) is an unconfirmed
+// none.
+func TestLyricResultStateSeparatesNoLyricsFromFailure(t *testing.T) {
+	cases := []struct {
+		name      string
+		res       *pipeline.Result
+		state     string
+		confirmed bool
+	}{
+		{"nil", nil, "none", false},
+		{"lyrics arrived", &pipeline.Result{Lyrics: &lyric.Lyrics{Original: "[00:01.00]hi"}}, "ok", false},
+		{"catalogue answered none", &pipeline.Result{LyricsNone: true}, "none", true},
+		{"none answer beside an ambiguous-release note", &pipeline.Result{LyricsNone: true, Warnings: []string{"the release is yours to choose"}}, "none", true},
+		{"request failed", &pipeline.Result{LyricsFailed: true, Warnings: []string{"lyrics: api code 405"}}, "failed", false},
+		{"search refused", &pipeline.Result{SearchLimited: true, Warnings: []string{"no song id; looking it up by name failed: rate-limited"}}, "failed", false},
+		{"search unsure, no id", &pipeline.Result{Warnings: []string{"no song id; looked up by name and was not sure"}}, "failed", false},
+		{"lyrics were not requested", &pipeline.Result{}, "none", false},
+		{"lyrics arrived beside a warning", &pipeline.Result{Lyrics: &lyric.Lyrics{Original: "x"}, Warnings: []string{"release left for you"}}, "ok", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state, confirmed := lyricResultState(tc.res)
+			if state != tc.state || confirmed != tc.confirmed {
+				t.Fatalf("lyricResultState = %q, %v; want %q, %v", state, confirmed, tc.state, tc.confirmed)
+			}
+		})
 	}
 }

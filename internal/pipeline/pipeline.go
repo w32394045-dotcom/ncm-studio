@@ -91,6 +91,15 @@ type Result struct {
 	// id, and a match settled by a name search is the id that gets recorded and
 	// written into the file. Zero means no song was identified.
 	MusicID int64
+	// LyricsNone is true when the catalogue answered that this track has no
+	// lyrics at all (an instrumental, an uncollected track, a pure-music
+	// placeholder). It is an answer, not a failure: the audio, tags and id are
+	// all complete, and the file may be remembered as "no lyrics".
+	LyricsNone bool
+	// LyricsFailed is true when the lyric lookup itself failed — a transport
+	// error, an HTTP refusal, a rate limit or an unreadable response. Unlike
+	// LyricsNone this is something a later retry may fix.
+	LyricsFailed bool
 	// DisplayName is the track's name for the record and the info page: the
 	// container's own metadata when it has any, otherwise what the source file
 	// name says. The raw file name is the last resort, and is only used when
@@ -185,8 +194,12 @@ func Process(ctx context.Context, srcPath string, opts Options, report func(Prog
 			case err == nil:
 				res.Lyrics = lyr
 			case errors.Is(err, lyric.ErrNotFound):
-				res.Warnings = append(res.Warnings, "no lyrics available for this track")
+				// "No lyrics" is an answer about the track, not a failure of
+				// the conversion. The caller records it as the lyric state
+				// "none" and marks the file so later batches do not ask again.
+				res.LyricsNone = true
 			default:
+				res.LyricsFailed = true
 				res.Warnings = append(res.Warnings, fmt.Sprintf("lyrics: %v", err))
 			}
 		}

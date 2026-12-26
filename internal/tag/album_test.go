@@ -344,3 +344,130 @@ func TestSetAlbumMembershipRefusesInvalidMoves(t *testing.T) {
 		t.Error("a refused call rewrote the file")
 	}
 }
+
+// The opt-in half of a move: when the caller supplies the target track's
+// identity, the same single rewrite also replaces the song id, title, ARTIST
+// list and the parallel artist ids. Omitting them (the tests above) leaves all
+// four alone.
+func TestSetAlbumMembershipAlignsTrackIdentityWhenGiven(t *testing.T) {
+	audio := audioPayload()
+	cover := bytes.Repeat([]byte("COVER"), 200)
+	for name, build := range fixtures() {
+		t.Run(name, func(t *testing.T) {
+			path := build(t, &Tags{
+				Title:       "Old Title",
+				Artists:     []string{"Old Single Artist"},
+				ArtistIDs:   []int64{77},
+				AlbumArtist: "Old Album Artist",
+				Album:       "Old Album",
+				Year:        2001,
+				Track:       9,
+				Disc:        2,
+				Label:       "Old Label",
+				Lyrics:      "[00:00.00] keep these words",
+				Cover:       cover,
+				CoverMIME:   "image/jpeg",
+				MusicID:     555,
+				AlbumID:     111,
+			}, audio)
+			before, err := AudioFingerprint(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			was, err := Inspect(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			move := AlbumMembership{
+				AlbumID:   777,
+				Artist:    "New Album Artist",
+				Album:     "New Album",
+				Year:      2024,
+				Label:     "New Label",
+				Track:     6,
+				Disc:      1,
+				MusicID:   888,
+				Title:     "New Title",
+				Artists:   []string{"Orchestra", "Conductor", "Composer"},
+				ArtistIDs: []int64{101, 102, 103},
+			}
+			changed, err := SetAlbumMembership(path, move)
+			if err != nil {
+				t.Fatalf("SetAlbumMembership: %v", err)
+			}
+			if !changed {
+				t.Fatal("changed = false, want true")
+			}
+
+			info, err := Inspect(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.MusicID != 888 || info.Title != "New Title" {
+				t.Errorf("identity = id %d title %q, want 888 / New Title", info.MusicID, info.Title)
+			}
+			if len(info.ArtistIDs) != 3 || info.ArtistIDs[0] != 101 || info.ArtistIDs[1] != 102 || info.ArtistIDs[2] != 103 {
+				t.Errorf("ArtistIDs = %v, want [101 102 103]", info.ArtistIDs)
+			}
+			if info.AlbumID != 777 || info.AlbumArtist != "New Album Artist" || info.Album != "New Album" ||
+				info.Year != 2024 || info.Label != "New Label" || info.Track != 6 || info.Disc != 1 {
+				t.Errorf("release fields not moved: %+v", info)
+			}
+			if info.Lyrics.Merged != was.Lyrics.Merged || !info.HasCover {
+				t.Errorf("lyrics or cover changed: lyrics=%q cover=%v", info.Lyrics.Merged, info.HasCover)
+			}
+			after, err := AudioFingerprint(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if before != after {
+				t.Error("audio fingerprint changed")
+			}
+
+			_, entries, err := Entries(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			titleKey := "TITLE"
+			if info.Format == FormatMP3 {
+				titleKey = frameTitle
+			}
+			if got := countKey(entries, titleKey); got != 1 || valueOf(entries, titleKey) != "New Title" {
+				t.Errorf("%s = %d / %q, want one New Title", titleKey, got, valueOf(entries, titleKey))
+			}
+			if got := valueOf(entries, "NETEASE_MUSIC_ID"); got != "888" {
+				t.Errorf("NETEASE_MUSIC_ID = %q, want 888", got)
+			}
+			if got := valueOf(entries, "NETEASE_ARTIST_IDS"); got != "101,102,103" {
+				t.Errorf("NETEASE_ARTIST_IDS = %q, want 101,102,103", got)
+			}
+			if info.Format == FormatMP3 {
+				if got := countKey(entries, frameArtists); got != 1 {
+					t.Errorf("TPE1 entries = %d, want one joined frame", got)
+				}
+				if got := valueOf(entries, frameArtists); got != "Orchestra, Conductor, Composer" {
+					t.Errorf("TPE1 = %q", got)
+				}
+			} else {
+				if got := countKey(entries, "ARTIST"); got != 3 {
+					t.Errorf("ARTIST entries = %d, want three catalogued names", got)
+				}
+				var artists []string
+				for _, e := range entries {
+					if e.Key == "ARTIST" {
+						artists = append(artists, e.Value)
+					}
+				}
+				if strings.Join(artists, "|") != "Orchestra|Conductor|Composer" {
+					t.Errorf("ARTIST = %v", artists)
+				}
+			}
+
+			changed, err = SetAlbumMembership(path, move)
+			if err != nil || changed {
+				t.Errorf("second call changed=%v err=%v, want false, nil", changed, err)
+			}
+		})
+	}
+}

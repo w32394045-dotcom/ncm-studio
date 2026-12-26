@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 
 	"ncm-studio/internal/cover"
+	"ncm-studio/internal/lyric"
 	"ncm-studio/internal/tag"
 )
 
@@ -110,6 +112,7 @@ type albumFixResponse struct {
 // albumFile is what one file contributes to its album's group.
 type albumFile struct {
 	path        string
+	title       string
 	album       string
 	albumArtist string
 	musicID     int64
@@ -138,6 +141,7 @@ func scanAlbums(dir string, recursive bool) (*albumScan, map[int64][]albumFile, 
 		}
 		byID[info.AlbumID] = append(byID[info.AlbumID], albumFile{
 			path:        path,
+			title:       strings.TrimSpace(info.Title),
 			album:       strings.TrimSpace(info.Album),
 			albumArtist: strings.TrimSpace(info.AlbumArtist),
 			musicID:     info.MusicID,
@@ -334,11 +338,61 @@ func (s *Server) handleAlbumUnify(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// foldTextKey reduces a text to its letters and numbers, lower-cased, with
+// full-width ASCII folded. It is how "the same name" is decided both for album
+// names and for matching a track title across duplicate catalogue entries:
+// "Beethoven: Symphonies Nos. 5 & 7" and "Beethoven: Symphonies Nos.5 & 7"
+// are the same name with different punctuation spacing. A blank key never
+// groups.
+func foldTextKey(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		switch {
+		case r >= 0xFF01 && r <= 0xFF5E:
+			r -= 0xFEE0 // full-width ASCII
+		case r == 0x3000:
+			r = ' ' // ideographic space
+		}
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 // albumNameKey is how two album names are compared when looking for "the same
-// name under several album ids". Case and surrounding space are the two things
+// name under several album ids". Case, spacing and punctuation are the things
 // that differ without naming a different album; a blank name never groups.
 func albumNameKey(name string) string {
-	return strings.ToLower(strings.TrimSpace(name))
+	return foldTextKey(name)
+}
+
+// targetTrackFor finds where a source file sits on the target release.
+//
+// Normally the catalogue lists the recording under the same song id on both
+// album entries. NetEase also carries duplicate album entries for one release
+// with different track orders and different song ids; when the target does not
+// list this music id, the title with punctuation and spacing folded is the
+// fallback. It is only accepted for a unique, numbered track: an ambiguous or
+// missing title leaves the file's own position alone instead of guessing.
+func targetTrackFor(album *lyric.Album, f albumFile) (id int64, track lyric.AlbumTrack, ok bool) {
+	if t, exists := album.Tracks[f.musicID]; exists && t.No != 0 {
+		return f.musicID, t, true
+	}
+	key := foldTextKey(f.title)
+	if key == "" {
+		return 0, lyric.AlbumTrack{}, false
+	}
+	for trackID, t := range album.Tracks {
+		if t.No == 0 || foldTextKey(t.Title) != key {
+			continue
+		}
+		if ok {
+			return 0, lyric.AlbumTrack{}, false // more than one track with this title: ambiguous
+		}
+		id, track, ok = trackID, t, true
+	}
+	return id, track, ok
 }
 
 // albumCoverEvidence is the original artwork the cover library remembers for
@@ -430,28 +484,37 @@ type albumCoverMergeRequest struct {
 	// the same. The page sends it only after the user confirmed the warning
 	// that the pictures differ (or that no original was recorded).
 	Force bool `json:"force,omitempty"`
+	// AlignTrack additionally rewrites each source file's track identity from
+	// the target release's corresponding track: NETEASE_MUSIC_ID, TITLE, ARTIST
+	// and NETEASE_ARTIST_IDS. It is the page's opt-in checkbox, off by default;
+	// without it only the release-level fields are touched.
+	AlignTrack bool `json:"alignTrack,omitempty"`
 }
 
 // albumCoverMergeResult is what one selected set did: the target the others
 // were moved onto and how many files were rewritten.
 type albumCoverMergeResult struct {
-	Album        string   `json:"album"`
-	TargetID     int64    `json:"targetId"`
-	TargetTracks int      `json:"targetTracks"`
-	Sources      []int64  `json:"sources"`
-	Artist       string   `json:"artist,omitempty"`
-	Changed      int      `json:"changed"`
-	Already      int      `json:"already"`
-	Failed       int      `json:"failed"`
-	Errors       []string `json:"errors,omitempty"`
-	Error        string   `json:"error,omitempty"`
+	Album          string   `json:"album"`
+	TargetID       int64    `json:"targetId"`
+	TargetTracks   int      `json:"targetTracks"`
+	Sources        []int64  `json:"sources"`
+	Artist         string   `json:"artist,omitempty"`
+	Changed        int      `json:"changed"`
+	Already        int      `json:"already"`
+	Failed         int      `json:"failed"`
+	TrackAligned   int      `json:"trackAligned,omitempty"`
+	TrackUnmatched int      `json:"trackUnmatched,omitempty"`
+	Errors         []string `json:"errors,omitempty"`
+	Error          string   `json:"error,omitempty"`
 }
 
 type albumCoverMergeResponse struct {
-	Results []albumCoverMergeResult `json:"results"`
-	Changed int                     `json:"changed"`
-	Already int                     `json:"already"`
-	Failed  int                     `json:"failed"`
+	Results        []albumCoverMergeResult `json:"results"`
+	Changed        int                     `json:"changed"`
+	Already        int                     `json:"already"`
+	Failed         int                     `json:"failed"`
+	TrackAligned   int                     `json:"trackAligned,omitempty"`
+	TrackUnmatched int                     `json:"trackUnmatched,omitempty"`
 }
 
 // handleAlbumCoverAlign moves the selected minority album ids onto the one
@@ -590,18 +653,29 @@ func (s *Server) handleAlbumCoverAlign(w http.ResponseWriter, r *http.Request) {
 	targetName := groups[target].Album
 	for _, sourceID := range sources {
 		for _, f := range byID[sourceID] {
-			var track, disc int
-			if t, ok := album.Tracks[f.musicID]; ok {
-				track, disc = t.No, t.Disc
-			}
+			// Duplicate NetEase album entries may use different song ids for
+			// the same recording; targetTrackFor falls back to a unique,
+			// folded-title match so the file lands on the right number.
+			targetTrackID, targetTrack, matched := targetTrackFor(album, f)
 			membership := tag.AlbumMembership{
 				AlbumID: target,
 				Artist:  artist,
 				Album:   targetName,
 				Year:    album.Year,
 				Label:   album.Label,
-				Track:   track,
-				Disc:    disc,
+				Track:   targetTrack.No,
+				Disc:    targetTrack.Disc,
+			}
+			if req.AlignTrack {
+				// Only the opt-in path touches the track's own identity, and
+				// only when a unique corresponding track was found. Without
+				// one the old song id / title / artists stay: no guessing.
+				if matched {
+					membership.MusicID = targetTrackID
+					membership.Title = targetTrack.Title
+					membership.Artists = targetTrack.Artists
+					membership.ArtistIDs = targetTrack.ArtistIDs
+				}
 			}
 			release, ok := s.acquireWrite(r)
 			if !ok {
@@ -614,6 +688,13 @@ func (s *Server) handleAlbumCoverAlign(w http.ResponseWriter, r *http.Request) {
 				res.Errors = append(res.Errors, filepath.Base(f.path)+": "+err.Error())
 				continue
 			}
+			if req.AlignTrack {
+				if matched {
+					res.TrackAligned++
+				} else {
+					res.TrackUnmatched++
+				}
+			}
 			if changed {
 				res.Changed++
 			} else {
@@ -624,6 +705,8 @@ func (s *Server) handleAlbumCoverAlign(w http.ResponseWriter, r *http.Request) {
 	resp.Changed += res.Changed
 	resp.Already += res.Already
 	resp.Failed += res.Failed
+	resp.TrackAligned += res.TrackAligned
+	resp.TrackUnmatched += res.TrackUnmatched
 	resp.Results = append(resp.Results, res)
 	writeJSON(w, http.StatusOK, resp)
 }

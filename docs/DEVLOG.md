@@ -2,6 +2,108 @@
 
 > 标注规则：**已实测** = 本机/CI 真跑过并有输出；**待真机 / 待人工** = 机器测不到或本会话没有条件做；**推断** = 没验证的判断。旧节日期为 2026-12-23，以下新节标题各自写日期（Asia/Shanghai）。
 
+## v1.7.12 · 折叠同名 + 跨 ID 曲序匹配 + 可选歌曲身份对齐；转换无歌词不再算失败（2026-12-26 下午）
+
+### 用户反馈 / 现场（已实测，只读）
+
+用户在 v1.7.11 后发两张播放器截图：同一张 Kleiber 贝多芬《第五交响曲》仍显示成两张卡——
+「光盘 1 · 3 首 / 23:21」（音轨 5、7、8）和「光盘 1 · 1 首 / 10:00」（音轨 2）。原话：
+「好像还是音乐人未对齐加乱写你先调查是什么原因这是一个专辑的」。
+
+只读 `tag.Entries` + `tag.Inspect` 检查 `D:\ncm-music` 里的 4 个 `*Carlos Kleiber*.flac`：
+
+| 文件 | NETEASE_ALBUM_ID | ALBUM | ALBUMARTIST | Track | 最近改写 |
+| --- | --- | --- | --- | --- | --- |
+| I. Allegro con brio | 152843763 | Beethoven: Symphonies Nos. **5** & 7 | Wiener Philharmoniker, **Ludwig van Beethoven**, Carlos Kleiber | 5 | 11:46:32 |
+| II. Andante con moto | **447178** | Beethoven: Symphonies Nos.**5** & 7 | Wiener Philharmoniker, Carlos Kleiber | **2** | 11:46:54 |
+| III. Allegro | 152843763 | 同 I | 同 I | 7 | 11:47:08 |
+| IV. Allegro | 152843763 | 同 I | 同 I | 8 | 11:47:14 |
+
+公开接口 `GET /api/v1/album/152843763` 与 `/447178` 对查（已实测）：
+
+- 两条都称 1995 年、8 首、同样的录音。152843763：`album.artists = Wiener Philharmoniker | Ludwig van Beethoven | Carlos Kleiber`，company `Deutsche Grammophon (DG)`，曲序**第七在前**（第五的四个乐章是 5–8）；447178：`album.artists = Wiener Philharmoniker | Carlos Kleiber`，company `环球唱片`，曲序**第五在前**（第五的四个乐章是 1–4）。
+- 四条文件的**当前封面**都是同一张 672744 字节（digest `e0289f1b57dc`）；封面库里这 4 个音频指纹**没有任何 original 记录**（`covers/` 没有对应 meta）。
+- 所以根因不是“写乱”：是网易云把同一套录音收录成两条元数据不一致的目录条目。v1.7.11 之前的
+  「统一」按各自编号写各自的 `album.artists` → 专辑艺人不同；标题差一个空格 → 专辑名不同；
+  曲序来自两套 1–4 / 5–8 的编号 → 音轨 2 与 5/7/8 混在一起。
+- v1.7.11 没处理它：`albumNameKey` 当时只 `TrimSpace+ToLower`，`Nos. 5 & 7` 与 `Nos.5 & 7`
+  不是同名候选；这 4 个文件没有 original，本来也不会自动配色；合并时目标曲目表没有源
+  `musicID=4430599`，只走 `album.Tracks[musicID]` 会保留旧音轨 2。**三个缺口都对上了。**
+
+### 用户确认后的方案
+
+- 用户：「那你继续，就是建议就是增加一个选项就是根据对齐这个专辑号同时对齐这个id等信息你觉得怎么样」→ 讨论后确认：在封面合并下加一个**默认关闭**的选项，勾上后同时按目标专辑曲目对齐 **歌曲 ID + 歌名 + 歌手**；只想要歌曲 ID 就不要，但最终按四项做。
+- 用户同时报历史遗留：「转换在一首音乐无歌词时会报错限流/失败这点补资讯那一块已经修复这一块还没有」。
+
+### 改动（已落盘）
+
+| 文件 | 改动 |
+| --- | --- |
+| `internal/web/albums.go` | `albumNameKey` 改为 `foldTextKey`：只保留字母/数字、lower、全角 ASCII 折半角（标点/空格/全角差异不再是不同名）；`albumFile.title`；`targetTrackFor` 先 `album.Tracks[musicID]`（`No!=0`），没有时按 `foldTextKey(title)` 对 `AlbumTrack.Title` 做唯一匹配；歧义/未命中返回 !ok |
+| `internal/web/albums.go` | `POST /api/albums/cover-align` 新增 `alignTrack` 请求字段、`TrackAligned/TrackUnmatched` 结果与汇总；`albumCoverMergeResult` 增加计数；命中时给 `AlbumMembership` 传 `MusicID/Title/Artists/ArtistIDs` |
+| `internal/lyric/album.go` | `AlbumTrack` 增加 `Title/Artists/ArtistIDs`；`albumSong` 读 `name`/`ar`（`albumArtist` 加 `ID`） |
+| `internal/tag/album.go` | `AlbumMembership` 增加可选 `MusicID/Title/Artists/ArtistIDs`；`SetAlbumMembership` 的 `fieldGroup` 支持多值（FLAC `ARTIST` 每名一条，MP3 一条 `TPE1` 以 `", "` 连接），并一次重写 `NETEASE_MUSIC_ID`/`TITLE`/`ARTIST`/`NETEASE_ARTIST_IDS`；零/空保持原值 |
+| `internal/web/static/index.html` | 封面工具区新增 `#albumCoverAlignTrack`（localStorage `albumCoverAlignTrack`，默认关）；确认框追加选项说明；结果行追加对齐/未匹配计数；`albumNormName` 改 `NFKC + lower + 去除 [^\p{L}\p{N}]` 与 Go 对齐 |
+| `internal/web/static/i18n.json` | v1.7.12 新增 5 个 key × 5 语言 = 25；总 684 key/语言；UI 引用 630 |
+| `internal/pipeline/pipeline.go` | `Result` 新增 `LyricsNone`、`LyricsFailed`；ErrNotFound → `LyricsNone=true` 且不再加 warning；其他 Fetch 错误 → `LyricsFailed=true` + warning |
+| `main.go` + `main_test.go` | `lyricResultState(res) (state, confirmedNone)`：Lyrics!=nil→ok；LyricsNone→none+confirmed；LyricsFailed 或其它 warning→failed；否则 none 不确认。只有 confirmedNone 才 `MarkNoLyrics`，ok 才 `ClearNoLyrics`；不再用 `len(Warnings)>0` 一刀切 |
+| README / README.zh / DEVELOPMENT / release-notes | 折叠同名、曲序匹配、可选歌曲身份对齐、转换无歌词规则；v1.7.12 发布说明 |
+
+**规则**：
+
+- 折叠同名：`Beethoven: Symphonies Nos. 5 & 7` 与 `Nos.5 & 7` 现在 `albumNameKey` 都为
+  `beethovensymphoniesnos57`；用户库只读重算：**同名多 ID 组从 3 组变 4 组**（新增 Kleiber 3:1；
+  原三组 62:1、7:2、5:1 不变），`foldTextKey("…Op. 67II. Andante con moto") == foldTextKey("…Op. 67:II. Andante con moto") == "symphonyno5incminorop67iiandanteconmoto"`。
+- 无 original 的组仍**不配色**、不自动判定；选中第一张时提示「这张没有可用的原始封面记录」，
+  没有红框；勾另一张时弹「原始封面不同」（正文说明没有可用记录无法确认）→ 确认「仍要合并」
+  → 合并。服务端无 `force` 仍 409 不写。
+- 曲序：目标没有相同 `musicID` 时，唯一折叠标题匹配。用户那首源 `musicID=4430599`、目标对应
+  `1987499601`，会把 `TRACKNUMBER` 写成目标 `no=6`、`DISCNUMBER=1`。
+- 可选项：`alignTrack=true` 且唯一命中目标曲目时另写 `NETEASE_MUSIC_ID=目标曲目ID`、
+  `TITLE=目标曲目名`、`ARTIST=目标曲目 ar[].name`（FLAC 多条/MP3 单条）、
+  `NETEASE_ARTIST_IDS=ar[].id 逗号列表`；未命中时四项保留原值，结果计数
+  `trackAligned/trackUnmatched`，页面结果行显示「歌曲 ID、歌名、歌手已对齐 N 首」/
+  「有 N 首…保留原…」。`ALIGNTRACK` 关时完全不碰这四项。
+- 无歌词：`ErrNotFound`（空 lrc / uncollected / 纯音乐占位）→ `LyricsNone`；转换结果
+  `lyricState="none"`，行文显示「无歌词」而非「歌词获取失败」，`SearchLimited=false` 不排限流
+  重试；`MarkNoLyrics` 只给 `confirmedNone`。真正 HTTP/api code/网络错误保持 `LyricsFailed`
+  +warning+failed。`LyricsOff`/没找到 id 的 none 不写成「已确认无歌词」。
+
+### 验证（已实测）
+
+- `gofmt -l .`（先清掉临时目录后）无输出；`go vet ./...` 无输出。
+- `go test -tags "with_quic with_utls" -count=1 ./...`：**12 个测试包全部 ok**（`ncm-studio`、lyric、pipeline、tag、web 等全过；最后一次耗时见终端输出）。新增/改动测试：
+  - `TestAlbumCoverAlignFoldsNamesAndOptionallyAlignsTrackIdentity`（subtests release-only / release+track identity）：真实服务 + 3 个多数文件 (930001) 对 1 个少数 (930002)，标题 `Symphony: Nos. 5 & 7` vs `Nos.5 & 7`；无 original 时无 force 409 不改文件；force 后 target 930001、Track 6/Disc 1；release-only 保留 `MusicID/TITLE/ARTIST/ArtistIDs`；alignTrack 后源变 `9300102`、目标标题、三歌手 `Orchestra|Conductor|Composer`、IDs 11/12/13；音频指纹、封面、歌词保留。
+  - `TestTargetTrackForPrefersTheMusicIDAndRejectsAmbiguousTitles`：同 ID 优先、折叠标题唯一命中、两个同名目标 → 拒绝、未编号 → 拒绝、空标题 → 拒绝。
+  - `TestSetAlbumMembershipAlignsTrackIdentityWhenGiven`：FLAC + MP3，`TITLE`/`ARTIST`/`NETEASE_MUSIC_ID`/`NETEASE_ARTIST_IDS` 与专辑字段一次写入；FLAC 3 条 ARTIST，MP3 一条 TPE1；第二次调用 changed=false。
+  - `TestProcessReportsNoLyricsAsAnAnswerNotAFailure`：纯音乐占位 → `LyricsNone=true`、`LyricsFailed/SearchLimited=false`、无 warning、无 .lrc、文件 MusicID/Title/Album 正常且无歌词。
+  - `TestProcessKeepsARealLyricFailureAsFailed`：api code 405 → `LyricsFailed=true`+warning、不是 none。
+  - `TestLyricResultStateSeparatesNoLyricsFromFailure`（main）：9 个 case（nil、ok、none、none+warning、failed、search refused、search unsure、没请求、ok+warning）。
+- 静态：`bun tools/check-static.cjs` → UI 引用 630 key、5 语言全有、表 684 key/语言、15 项 path helper 通过；抽 `<script>` 做 `bun build` → **227.60 KB** OK。
+- **Playwright 端到端**（Chrome Beta headless，locale zh-CN；v1.7.12 带 `with_quic with_utls` 的真实二进制；临时 config/workspace；4 个合成小 FLAC 用真实网易云 ID `152843763`/`447178`、真实曲名与 musicID，实际二进制调用真实公开专辑接口）：
+  1. 打开封面开关扫描 → 2 行（`152843763` 3 首、`447178` 1 首），尽管原始标题差一个空格；因为有折叠同名，两行都有勾选框；**无 original 记录 → `.album-frame` 0**，两行都显示「无原始封面记录」；新选项可见且默认未勾。
+  2. 勾 `152843763` → 仍无 `.album-same`（无 original 不能标红），摘要显示「已选编号 152843763：这张没有可用的原始封面记录…」；合并按钮隐藏。
+  3. 勾 `447178` → 弹「原始封面不同」，正文「编号 447178 没有可用的原始封面记录（或记录不一致）…仍要把编号 447178 并入选中的专辑吗？」；点确认后才选中；合并按钮出现。
+  4. 选项仍关时点「合并所选」→ 确认框**不含**「同时对齐歌曲 ID」；取消后选择保留。
+  5. 勾上选项再点合并 → 确认框含「同时对齐歌曲 ID、歌名和歌手…NETEASE_MUSIC_ID、TITLE、ARTIST 和 NETEASE_ARTIST_IDS」；确认后页面自动重扫：`447178` 行消失、剩 1 行 `152843763` 显示 4 首，`#albumResult` 两行：「…已并入 1 首，已在目标 0 首，失败 0 首」「歌曲 ID、歌名、歌手已对齐 1 首」；无 console/page error。
+  - E2E 合并后的临时文件 `m2.flac` 实际标签（Go `tag.Inspect` 读回）：`AlbumID=152843763, MusicID=1987499601, Title="Symphony No. 5 in C Minor, Op. 67:II. Andante con moto", Album="Beethoven: Symphonies Nos. 5 & 7", AlbumArtist="Wiener Philharmoniker, Ludwig van Beethoven, Carlos Kleiber", Year=1995, Track=6, Disc=1, Label="Deutsche Grammophon (DG)", Artists=["Wiener Philharmoniker","Carlos Kleiber","Ludwig van Beethoven"], ArtistIDs=[105286,31032,38731], HasCover=true`；`ARTIST` 三条、`NETEASE_ARTIST_IDS="105286,31032,38731"`。**与用户真实文件应有的目标一致，但只在临时副本中执行。**
+  - 截图（合成夹具）：`docs/v1.7.12-folded-names-no-original.png`（折叠同名两行/新选项/无 original）、`docs/v1.7.12-no-original-warning.png`（警告）、`docs/v1.7.12-track-align-confirm.png`（含可选对齐的确认）、`docs/v1.7.12-after-track-align.png`（一行 4 首 + 两行结果）。
+
+### 坑
+
+| # | 症状 | 根因 | 修法 | 防复发 |
+| --- | --- | --- | --- | --- |
+| 1 | v1.7.11 说“同名多 ID”，用户的 Kleiber 却连勾选框都没出现 | `albumNameKey` 只 trim+lower，`Nos. 5 & 7` 与 `Nos.5 & 7` 不同；网易云重复条目常见标点/空格差异 | Go `foldTextKey` 只留字母数字 + 小写 + 全角折半角；JS `albumNormName` NFKC+lower+剥离标点，两端口径一致 | 单测 `albumNameKey` 多种写法 + web 端到端用真实 `152843763`/`447178` 名字；真实库只读复算 4 组 |
+| 2 | 并了以后曲序还是 2，和 5/7/8 对不上 | 目标专辑曲目表使用另一套歌曲 ID（1987499601 vs 4430599），旧代码只查 `album.Tracks[musicID]` | `targetTrackFor` 先 musicID，后唯一折叠标题匹配；歧义/未找到保留旧值 | web 测试 + 真实 API 合成 E2E 断言 2→6；`TestTargetTrackFor…` |
+| 3 | 转换一首纯音乐/无歌词歌，行文「歌词获取失败」，也不写 `no-lyrics.json` | `pipeline.Process` 把 ErrNotFound 放进 `Warnings`；main 用 `len(Warnings)>0 → lyricState="failed"`，无法区分无歌词和真失败，且 MarkNoLyrics 条件错位 | `Result.LyricsNone/LyricsFailed` 两旗；ErrNotFound 不再 warning；`lyricResultState` 显式三分，只有 confirmedNone MarkNoLyrics | pipeline 两条测试（纯音乐占位→none，405→failed）+ main 9 case 单测 |
+| 4 | （差点）歌词关闭或没找到 ID 的转换也被写成「已确认无歌词」 | 旧 main 只要 `lyricState=="none"` 就 MarkNoLyrics；none 同时表示没请求 | 只有 `confirmedNone` 才 MarkNoLyrics；其它 none 不清不写 | `TestLyricResultStateSeparatesNoLyricsFromFailure` 断言 confirmed 位 |
+
+### 待真机
+
+- **未在用户真实 `D:\ncm-music` 上执行合并**：只读复算过折叠分组（4 组），未改这四个 Kleiber 文件；用户装 v1.7.12 后需自行：专辑 → 打开封面开关 → 扫描 → 勾 `152843763`（3 首）→ 勾 `447178`（1 首）→ 警告点「仍要合并」→ 勾「合并时同时对齐歌曲 ID、歌名和歌手」→「合并所选」→ 确认。预期得到一行 4 首、Track 6。
+- 合并会改写源文件的 `NETEASE_MUSIC_ID/TITLE/ARTIST`（选了可选开关时）；文件已有歌词/翻译原样保留，但以后按新 ID 查歌词/封面。没有在真实文件上验证歌词/翻译是否受播放器显示影响。
+- 非中英文案母语校对待人工；v1.7.12 的 CI/发布结果等发版后补。
+
 ## v1.7.11 · 专辑页按「原始封面」强制对齐同名多编号（2026-12-26）
 
 ### 需求原话与最终交互
